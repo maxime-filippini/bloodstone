@@ -1,0 +1,236 @@
+{
+  "policyVersion": 1,
+  "cases": [
+    {
+      "id": "prices",
+      "shows": "One bad row never removes its valid neighbours. Accepted rows come back in date order with their source index.",
+      "kind": "prices",
+      "asOf": "2024-03-13",
+      "body": [
+        {
+          "date": "2024-03-05",
+          "open": 100,
+          "high": 103,
+          "low": 99,
+          "close": 102,
+          "adjusted_close": 102,
+          "volume": 1000
+        },
+        {
+          "date": "2024-03-04",
+          "open": null,
+          "high": null,
+          "low": null,
+          "close": 100,
+          "adjusted_close": null,
+          "volume": 0
+        },
+        {
+          "date": "2024-02-30",
+          "open": 100,
+          "high": 100,
+          "low": 100,
+          "close": 100,
+          "adjusted_close": 100,
+          "volume": 1000
+        },
+        {
+          "date": "2024-03-06",
+          "open": 100,
+          "high": 100,
+          "low": 100,
+          "close": null,
+          "adjusted_close": 100,
+          "volume": 1000
+        },
+        {
+          "date": "2024-03-07",
+          "open": 100,
+          "high": 100,
+          "low": 100,
+          "close": 0,
+          "adjusted_close": 100,
+          "volume": 1000
+        },
+        {
+          "date": "2024-03-08",
+          "open": 100,
+          "high": -1,
+          "low": 100,
+          "close": 100,
+          "adjusted_close": 100,
+          "volume": 1000
+        },
+        {
+          "date": "2024-03-11",
+          "open": 100,
+          "high": 100,
+          "low": 100,
+          "close": 100,
+          "adjusted_close": 100,
+          "volume": -5
+        },
+        {
+          "date": "2024-03-05",
+          "open": 100,
+          "high": 103,
+          "low": 99,
+          "close": 102,
+          "adjusted_close": 102,
+          "volume": 1000
+        },
+        {
+          "date": "2024-03-12",
+          "open": 100,
+          "high": 100,
+          "low": 100,
+          "close": 100,
+          "adjusted_close": 100,
+          "volume": 1000
+        },
+        {
+          "date": "2024-03-12",
+          "open": 100,
+          "high": 100,
+          "low": 100,
+          "close": 101,
+          "adjusted_close": 101,
+          "volume": 1000
+        },
+        {
+          "date": "2024-03-13",
+          "open": 100,
+          "high": 100,
+          "low": 100,
+          "close": 104,
+          "adjusted_close": 104,
+          "volume": 1000
+        },
+        {
+          "date": "2024-03-13",
+          "open": 100,
+          "high": 100,
+          "low": 100,
+          "close": null,
+          "adjusted_close": 104,
+          "volume": 1000
+        },
+        {
+          "date": "2024-03-14",
+          "open": 100,
+          "high": 100,
+          "low": 100,
+          "close": 105,
+          "adjusted_close": 105,
+          "volume": 1000
+        }
+      ],
+      "expected": {
+        "accepted": [1, 0, 10],
+        "rejected": [
+          { "index": 2, "reason": "invalid_date" },
+          { "index": 3, "reason": "missing_close" },
+          { "index": 4, "reason": "invalid_close" },
+          { "index": 5, "reason": "invalid_field" },
+          { "index": 6, "reason": "invalid_field" },
+          { "index": 7, "reason": "duplicate_date" },
+          { "index": 8, "reason": "conflicting_date" },
+          { "index": 9, "reason": "conflicting_date" },
+          { "index": 11, "reason": "missing_close" }
+        ],
+        "afterCutoff": 1,
+        "failure": null
+      }
+    },
+    {
+      "id": "fx",
+      "shows": "Only the date and the close of an FX row matter.",
+      "kind": "fx",
+      "asOf": "2024-03-06",
+      "body": [
+        {
+          "date": "2024-03-04",
+          "open": 0,
+          "high": 0,
+          "low": 0,
+          "close": 1.1,
+          "adjusted_close": 1.1,
+          "volume": 0
+        },
+        {
+          "date": "2024-03-05",
+          "open": 1.1,
+          "high": 1.1,
+          "low": 1.1,
+          "close": -1.1,
+          "adjusted_close": 1.1,
+          "volume": 0
+        },
+        {
+          "date": "2024-03-06",
+          "open": 1.1,
+          "high": 1.1,
+          "low": 1.1,
+          "close": 1.12,
+          "adjusted_close": 1.12,
+          "volume": 0
+        }
+      ],
+      "expected": {
+        "accepted": [0, 2],
+        "rejected": [{ "index": 1, "reason": "invalid_close" }],
+        "afterCutoff": 0,
+        "failure": null
+      }
+    },
+    {
+      "id": "splits",
+      "shows": "The ratio reads new shares over old shares.",
+      "kind": "splits",
+      "asOf": "2024-03-08",
+      "body": [
+        { "date": "2024-03-05", "split": "2.000000/1.000000" },
+        { "date": "2024-03-06", "split": "1.000000/0.000000" },
+        { "date": "2024-03-07", "split": "1.000000/10.000000" }
+      ],
+      "expected": {
+        "accepted": [0, 2],
+        "rejected": [{ "index": 1, "reason": "invalid_ratio" }],
+        "afterCutoff": 0,
+        "failure": null
+      }
+    },
+    {
+      "id": "nothing-usable",
+      "shows": "A price or FX series without one accepted row fails. An empty split list is normal and does not.",
+      "kind": "prices",
+      "asOf": "2024-03-04",
+      "body": [
+        {
+          "date": "2024-03-04",
+          "open": 100,
+          "high": 100,
+          "low": 100,
+          "close": null,
+          "adjusted_close": null,
+          "volume": 0
+        },
+        {
+          "date": "2024-03-05",
+          "open": 100,
+          "high": 100,
+          "low": 100,
+          "close": 100,
+          "adjusted_close": 100,
+          "volume": 0
+        }
+      ],
+      "expected": {
+        "accepted": [],
+        "rejected": [{ "index": 0, "reason": "missing_close" }],
+        "afterCutoff": 1,
+        "failure": "no_usable_observations"
+      }
+    }
+  ]
+}

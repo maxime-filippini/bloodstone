@@ -1,0 +1,286 @@
+{
+  "policyVersion": 1,
+  "normalQuantiles": [
+    {
+      "probability": 0.01,
+      "value": -2.326347874040841
+    },
+    {
+      "probability": 0.025,
+      "value": -1.9599639845400543
+    },
+    {
+      "probability": 0.05,
+      "value": -1.6448536269514726
+    }
+  ],
+  "forecasts": [
+    {
+      "id": "historical-interpolation",
+      "shows": "Position (5 - 1) x 0.1 = 0.4 lies between the two lowest returns. The -0.02 leaves the window at the last origin.",
+      "model": {
+        "type": "historical",
+        "confidence": 0.9,
+        "window": 5,
+        "interpolation": "linear"
+      },
+      "returns": [0.05, -0.02, 0.01, 0.03, -0.01, -0.03, 0.02],
+      "thresholds": [null, null, null, null, -0.016, -0.026, -0.022],
+      "exceptions": [null, null, null, null, null, true, false],
+      "excluded": {
+        "return_withheld": 0,
+        "insufficient_history": 5,
+        "zero_volatility": 0
+      }
+    },
+    {
+      "id": "historical-equality",
+      "shows": "Position (5 - 1) x 0.25 = 1 is exactly the second lowest return. A return equal to it is not an exception.",
+      "model": {
+        "type": "historical",
+        "confidence": 0.75,
+        "window": 5,
+        "interpolation": "linear"
+      },
+      "returns": [0.02, -0.02, 0.01, 0.03, -0.01, -0.01, -0.011],
+      "thresholds": [null, null, null, null, -0.01, -0.01, -0.01],
+      "exceptions": [null, null, null, null, null, false, true],
+      "excluded": {
+        "return_withheld": 0,
+        "insufficient_history": 5,
+        "zero_volatility": 0
+      }
+    },
+    {
+      "id": "historical-withheld-return",
+      "shows": "A withheld return is skipped, so the window still holds three valid returns. The threshold carries over it and the comparison is excluded.",
+      "model": {
+        "type": "historical",
+        "confidence": 0.75,
+        "window": 3,
+        "interpolation": "linear"
+      },
+      "returns": [0.01, -0.02, 0.03, null, -0.01, -0.04],
+      "thresholds": [null, null, -0.005, -0.005, -0.015, -0.025],
+      "exceptions": [null, null, null, null, true, true],
+      "excluded": {
+        "return_withheld": 1,
+        "insufficient_history": 3,
+        "zero_volatility": 0
+      }
+    },
+    {
+      "id": "ewma-zero-mean",
+      "shows": "Volatilities are 0.01 from the backcast, then 0.05, 0.05 and the square root of 0.00845. The last return is an exception.",
+      "model": {
+        "type": "gaussian_ewma",
+        "confidence": 0.99,
+        "mean": 0,
+        "decay": 0.5,
+        "backcast": 2
+      },
+      "returns": [0.01, -0.01, 0.07, -0.05, -0.12],
+      "thresholds": [
+        null,
+        -0.023263478740408412,
+        -0.11631739370204205,
+        -0.11631739370204205,
+        -0.21384692642731432
+      ],
+      "exceptions": [null, null, false, false, true],
+      "excluded": {
+        "return_withheld": 0,
+        "insufficient_history": 2,
+        "zero_volatility": 0
+      }
+    },
+    {
+      "id": "ewma-nonzero-mean",
+      "shows": "A mean of 0.001 shifts every threshold and leaves the variance alone, because squared returns are not demeaned.",
+      "model": {
+        "type": "gaussian_ewma",
+        "confidence": 0.99,
+        "mean": 0.001,
+        "decay": 0.5,
+        "backcast": 2
+      },
+      "returns": [0.01, -0.01, 0.07, -0.05, -0.12],
+      "thresholds": [
+        null,
+        -0.02226347874040841,
+        -0.11531739370204205,
+        -0.11531739370204205,
+        -0.21284692642731431
+      ],
+      "exceptions": [null, null, false, false, true],
+      "excluded": {
+        "return_withheld": 0,
+        "insufficient_history": 2,
+        "zero_volatility": 0
+      }
+    },
+    {
+      "id": "ewma-withheld-return",
+      "shows": "The variance does not move on a withheld return, neither in the backcast nor afterwards.",
+      "model": {
+        "type": "gaussian_ewma",
+        "confidence": 0.99,
+        "mean": 0,
+        "decay": 0.5,
+        "backcast": 2
+      },
+      "returns": [0.01, null, -0.01, null, 0.07],
+      "thresholds": [
+        null,
+        null,
+        -0.023263478740408412,
+        -0.023263478740408412,
+        -0.11631739370204205
+      ],
+      "exceptions": [null, null, null, null, false],
+      "excluded": {
+        "return_withheld": 2,
+        "insufficient_history": 2,
+        "zero_volatility": 0
+      }
+    },
+    {
+      "id": "ewma-zero-volatility",
+      "shows": "Zero variance gives no Gaussian threshold. The first nonzero return, 0.05 with decay 0.5, restores one.",
+      "model": {
+        "type": "gaussian_ewma",
+        "confidence": 0.99,
+        "mean": 0,
+        "decay": 0.5,
+        "backcast": 2
+      },
+      "returns": [0, 0, 0, 0.05, -0.01],
+      "thresholds": [null, null, null, -0.08224881785665936, -0.060440290708778696],
+      "exceptions": [null, null, null, null, false],
+      "excluded": {
+        "return_withheld": 0,
+        "insufficient_history": 2,
+        "zero_volatility": 2
+      }
+    },
+    {
+      "id": "historical-zero-returns",
+      "shows": "Historical simulation still has a quantile when every return is zero. Any loss is then an exception.",
+      "model": {
+        "type": "historical",
+        "confidence": 0.99,
+        "window": 3,
+        "interpolation": "linear"
+      },
+      "returns": [0, 0, 0, 0, -0.01],
+      "thresholds": [null, null, 0, 0, -0.0098],
+      "exceptions": [null, null, null, false, true],
+      "excluded": {
+        "return_withheld": 0,
+        "insufficient_history": 3,
+        "zero_volatility": 0
+      }
+    }
+  ],
+  "kupiec": [
+    {
+      "id": "no-comparisons",
+      "confidence": 0.99,
+      "comparisons": 0,
+      "exceptions": 0,
+      "expectedRate": 0.01,
+      "observedRate": null,
+      "likelihoodRatio": null,
+      "pValue": null,
+      "diagnostic": "no_comparisons"
+    },
+    {
+      "id": "no-exceptions",
+      "confidence": 0.99,
+      "comparisons": 250,
+      "exceptions": 0,
+      "expectedRate": 0.01,
+      "observedRate": 0.0,
+      "likelihoodRatio": 5.02516792675072,
+      "pValue": 0.02498150305344977,
+      "diagnostic": null
+    },
+    {
+      "id": "all-exceptions",
+      "confidence": 0.99,
+      "comparisons": 250,
+      "exceptions": 250,
+      "expectedRate": 0.01,
+      "observedRate": 1.0,
+      "likelihoodRatio": 2302.5850929940457,
+      "pValue": 0.0,
+      "diagnostic": null
+    },
+    {
+      "id": "usual-count",
+      "confidence": 0.99,
+      "comparisons": 250,
+      "exceptions": 2,
+      "expectedRate": 0.01,
+      "observedRate": 0.008,
+      "likelihoodRatio": 0.10843521623680331,
+      "pValue": 0.7419327009526234,
+      "diagnostic": null
+    },
+    {
+      "id": "too-many",
+      "confidence": 0.99,
+      "comparisons": 250,
+      "exceptions": 8,
+      "expectedRate": 0.01,
+      "observedRate": 0.032,
+      "likelihoodRatio": 7.733550724494534,
+      "pValue": 0.005420405194127754,
+      "diagnostic": null
+    },
+    {
+      "id": "exact-rate",
+      "confidence": 0.99,
+      "comparisons": 300,
+      "exceptions": 3,
+      "expectedRate": 0.01,
+      "observedRate": 0.01,
+      "likelihoodRatio": 0.0,
+      "pValue": 1.0,
+      "diagnostic": null
+    },
+    {
+      "id": "one-comparison",
+      "confidence": 0.99,
+      "comparisons": 1,
+      "exceptions": 1,
+      "expectedRate": 0.01,
+      "observedRate": 1.0,
+      "likelihoodRatio": 9.210340371976184,
+      "pValue": 0.0024065194588227586,
+      "diagnostic": "small_sample"
+    },
+    {
+      "id": "small-sample",
+      "confidence": 0.99,
+      "comparisons": 249,
+      "exceptions": 3,
+      "expectedRate": 0.01,
+      "observedRate": 0.012048192771084338,
+      "likelihoodRatio": 0.09903332715802311,
+      "pValue": 0.7529927774989563,
+      "diagnostic": "small_sample"
+    },
+    {
+      "id": "other-confidence",
+      "confidence": 0.975,
+      "comparisons": 500,
+      "exceptions": 20,
+      "expectedRate": 0.025,
+      "observedRate": 0.04,
+      "likelihoodRatio": 3.9161260953027783,
+      "pValue": 0.04782496490186016,
+      "diagnostic": null
+    }
+  ]
+}
