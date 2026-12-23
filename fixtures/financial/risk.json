@@ -25,7 +25,7 @@
         "interpolation": "linear"
       },
       "returns": [0.05, -0.02, 0.01, 0.03, -0.01, -0.03, 0.02],
-      "thresholds": [null, null, null, null, -0.016, -0.026, -0.022],
+      "quantiles": [null, null, null, null, -0.016, -0.026, -0.022],
       "exceptions": [null, null, null, null, null, true, false],
       "excluded": {
         "return_withheld": 0,
@@ -43,7 +43,7 @@
         "interpolation": "linear"
       },
       "returns": [0.02, -0.02, 0.01, 0.03, -0.01, -0.01, -0.011],
-      "thresholds": [null, null, null, null, -0.01, -0.01, -0.01],
+      "quantiles": [null, null, null, null, -0.01, -0.01, -0.01],
       "exceptions": [null, null, null, null, null, false, true],
       "excluded": {
         "return_withheld": 0,
@@ -53,7 +53,7 @@
     },
     {
       "id": "historical-withheld-return",
-      "shows": "A withheld return is skipped, so the window still holds three valid returns. The threshold carries over it and the comparison is excluded.",
+      "shows": "A withheld return is skipped, so the window still holds three valid returns. The quantile carries over it and the comparison is excluded.",
       "model": {
         "type": "historical",
         "confidence": 0.75,
@@ -61,7 +61,7 @@
         "interpolation": "linear"
       },
       "returns": [0.01, -0.02, 0.03, null, -0.01, -0.04],
-      "thresholds": [null, null, -0.005, -0.005, -0.015, -0.025],
+      "quantiles": [null, null, -0.005, -0.005, -0.015, -0.025],
       "exceptions": [null, null, null, null, true, true],
       "excluded": {
         "return_withheld": 1,
@@ -80,7 +80,7 @@
         "backcast": 2
       },
       "returns": [0.01, -0.01, 0.07, -0.05, -0.12],
-      "thresholds": [
+      "quantiles": [
         null,
         -0.023263478740408412,
         -0.11631739370204205,
@@ -96,7 +96,7 @@
     },
     {
       "id": "ewma-nonzero-mean",
-      "shows": "A mean of 0.001 shifts every threshold and leaves the variance alone, because squared returns are not demeaned.",
+      "shows": "A mean of 0.001 shifts every quantile and leaves the variance alone, because squared returns are not demeaned.",
       "model": {
         "type": "gaussian_ewma",
         "confidence": 0.99,
@@ -105,7 +105,7 @@
         "backcast": 2
       },
       "returns": [0.01, -0.01, 0.07, -0.05, -0.12],
-      "thresholds": [
+      "quantiles": [
         null,
         -0.02226347874040841,
         -0.11531739370204205,
@@ -130,13 +130,7 @@
         "backcast": 2
       },
       "returns": [0.01, null, -0.01, null, 0.07],
-      "thresholds": [
-        null,
-        null,
-        -0.023263478740408412,
-        -0.023263478740408412,
-        -0.11631739370204205
-      ],
+      "quantiles": [null, null, -0.023263478740408412, -0.023263478740408412, -0.11631739370204205],
       "exceptions": [null, null, null, null, false],
       "excluded": {
         "return_withheld": 2,
@@ -146,7 +140,7 @@
     },
     {
       "id": "ewma-zero-volatility",
-      "shows": "Zero variance gives no Gaussian threshold. The first nonzero return, 0.05 with decay 0.5, restores one.",
+      "shows": "Zero variance gives no Gaussian quantile. The first nonzero return, 0.05 with decay 0.5, restores one.",
       "model": {
         "type": "gaussian_ewma",
         "confidence": 0.99,
@@ -155,7 +149,7 @@
         "backcast": 2
       },
       "returns": [0, 0, 0, 0.05, -0.01],
-      "thresholds": [null, null, null, -0.08224881785665936, -0.060440290708778696],
+      "quantiles": [null, null, null, -0.08224881785665936, -0.060440290708778696],
       "exceptions": [null, null, null, null, false],
       "excluded": {
         "return_withheld": 0,
@@ -173,7 +167,7 @@
         "interpolation": "linear"
       },
       "returns": [0, 0, 0, 0, -0.01],
-      "thresholds": [null, null, 0, 0, -0.0098],
+      "quantiles": [null, null, 0, 0, -0.0098],
       "exceptions": [null, null, null, false, true],
       "excluded": {
         "return_withheld": 0,

@@ -103,26 +103,26 @@ The rebalance on the 6th sells 5 ALFA for 577.50 USD, buys 11 BETA for 550 and k
 
 ## Forecasts
 
-A threshold is a signed return, so a loss is negative. Every plan records these settings.
+A forecast is a value-at-risk estimate: the lower quantile of the next return at the given confidence. The quantile is a signed return, so a loss is negative. Every plan records these settings.
 
 | | Historical simulation | Gaussian EWMA |
 | --- | --- | --- |
 | Confidence | 0.99 | 0.99 |
 | History | Last 250 valid returns | All valid returns from the first |
-| First threshold | At the 250th valid return | At the 20th valid return |
+| First quantile | At the 250th valid return | At the 20th valid return |
 | Settings | Linear interpolation | Mean 0, decay 0.94, backcast 20 |
 
-- **Origin and target.** The threshold stored at origin t uses returns up to and including t. Its target is the next portfolio date. The latest origin has a null target until that date arrives. The threshold itself never changes.
-- **Withheld returns.** The models read the valid returns in date order and skip the others. The threshold at a withheld date equals the one before it. Models never take a history shortened by another portfolio.
-- **Historical simulation.** Sort the n returns as x₀ ≤ … ≤ xₙ₋₁ and take h = (n − 1)(1 − confidence). The threshold is x at ⌊h⌋ plus the fraction of h times the gap to the next value. With 250 returns h is 2.49, between the third and fourth lowest. When h is a whole number the threshold is exactly that return.
-- **Gaussian EWMA.** The first variance is the mean of the first 20 squared returns. After that, variance = decay × variance + (1 − decay) × return². Squared returns are not demeaned, even with a nonzero mean. The threshold is mean + √variance × Φ⁻¹(1 − confidence).
-- **Zero variance** gives no Gaussian threshold, with reason `zero_volatility`, until a nonzero return arrives. Historical simulation still gives one, which is 0 when every return is 0.
-- Before the first threshold the reason is `insufficient_history`.
+- **Origin and target.** The quantile stored at origin t uses returns up to and including t. Its target is the next portfolio date. The latest origin has a null target until that date arrives. The quantile itself never changes.
+- **Withheld returns.** The models read the valid returns in date order and skip the others. The quantile at a withheld date equals the one before it. Models never take a history shortened by another portfolio.
+- **Historical simulation.** Sort the n returns as x₀ ≤ … ≤ xₙ₋₁ and take h = (n − 1)(1 − confidence). The quantile is x at ⌊h⌋ plus the fraction of h times the gap to the next value. With 250 returns h is 2.49, between the third and fourth lowest. When h is a whole number the quantile is exactly that return.
+- **Gaussian EWMA.** The first variance is the mean of the first 20 squared returns. After that, variance = decay × variance + (1 − decay) × return². Squared returns are not demeaned, even with a nonzero mean. The quantile is mean + √variance × Φ⁻¹(1 − confidence).
+- **Zero variance** gives no Gaussian quantile, with reason `zero_volatility`, until a nonzero return arrives. Historical simulation still gives one, which is 0 when every return is 0.
+- Before the first quantile the reason is `insufficient_history`.
 
 ## Backtests
 
-- The return on date t is compared with the threshold whose origin is the portfolio date before it. It is an exception only when it is **strictly** lower.
-- A comparison without a return is excluded as `return_withheld`. Otherwise, one without a threshold is excluded with the reason the threshold is missing. Comparisons plus exclusions equal the number of return dates.
+- The return on date t is compared with the quantile whose origin is the portfolio date before it. It is an exception only when it is **strictly** lower.
+- A comparison without a return is excluded as `return_withheld`. Otherwise, one without a quantile is excluded with the reason the quantile is missing. Comparisons plus exclusions equal the number of return dates.
 - The Kupiec test covers the whole sample. With n comparisons, x exceptions and p = 1 − confidence, taking 0 × ln 0 as 0:
 
 ```text
@@ -140,11 +140,11 @@ Dates, nulls, reasons, exceptions and counts match exactly.
 | Value | Tolerance |
 | --- | --- |
 | Returns | 1e-12 absolute, because offsetting gains can cancel to zero |
-| Thresholds | 1e-10 relative, zero absolute |
+| Quantiles | 1e-10 relative, zero absolute |
 | Likelihood ratio | 1e-10 absolute |
 | p-value | 1e-10 absolute, or 1e-5 when the expected ratio is 0. The p-value is very sensitive there. |
 
-Later rows of the same input never change an earlier return or threshold. A new download is a different input. The provider recomputes the whole adjusted history after each dividend, and its rounding can move old returns slightly.
+Later rows of the same input never change an earlier return or quantile. A new download is a different input. The provider recomputes the whole adjusted history after each dividend, and its rounding can move old returns slightly.
 
 ## External references
 

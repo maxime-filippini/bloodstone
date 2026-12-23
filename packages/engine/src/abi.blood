@@ -5,3 +5,137 @@ namespace engine.abi
 pub fn is_calendar_date(year: u32, month: u32, day: u32) -> u32 {
     if engine.calendar.is_date(year, month, day) { 1 } else { 0 }
 }
+
+// Risk models over typed columns. The caller allocates every array, and all arrays of a call have
+// one entry per portfolio date. `days` counts from 1970-01-01. `present` is 0 where a return is
+// withheld, whose value is then ignored. Each function returns 0, or a code from `refusal`, after
+// which its outputs mean nothing.
+
+priv const WRONG_LENGTH: u32 = 1
+priv const UNKNOWN_REASON: u32 = 2
+
+priv fn refusal(e: engine.risk.Error) -> u32 {
+    match e {
+        .InvalidConfidence => 3
+        .InvalidWindow => 4
+        .InvalidMean => 5
+        .InvalidDecay => 6
+        .InvalidBackcast => 7
+        .UnorderedDate { .. } => 8
+        .NonFiniteReturn { .. } => 9
+        .MisalignedForecast { .. } => 10
+        .NonFiniteQuantile { .. } => 11
+    }
+}
+
+/// Historical simulation. `reasons` is 0 where `quantiles` holds a value, 1 for insufficient
+/// history and 2 for zero volatility. Row i forecasts the return of row i + 1.
+@export("forecast_historical")
+pub fn forecast_historical(
+    days: [i32], returns: [f64], present: [u8], confidence: f64, window: u32
+    mut quantiles: [f64], mut reasons: [u8]
+) -> u32 {
+    let model = engine.risk.Model.Historical { confidence, window: window.to_u64(), interpolation: .Linear }
+    forecast(model, days, returns, present, mut quantiles, mut reasons)
+}
+
+/// Gaussian EWMA, with the outputs of `forecast_historical`.
+@export("forecast_gaussian_ewma")
+pub fn forecast_gaussian_ewma(
+    days: [i32], returns: [f64], present: [u8], confidence: f64, mean: f64, decay: f64, backcast: u32
+    mut quantiles: [f64], mut reasons: [u8]
+) -> u32 {
+    let model = engine.risk.Model.GaussianEwma { confidence, mean, decay, backcast: backcast.to_u64() }
+    forecast(model, days, returns, present, mut quantiles, mut reasons)
+}
+
+/// Compares returns with the forecasts of either model.
+///
+/// `outcomes`, per date: 0 at or above the quantile, 1 an exception, 2 the return is withheld, 3
+/// insufficient history, 4 zero volatility.
+/// `counts`: comparisons, exceptions, then the exclusions in the order of `outcomes`, then the
+/// diagnostic: 0 none, 1 no comparisons, 2 a small sample.
+/// `statistics`: expected rate, observed rate, likelihood ratio, p-value. With no comparisons only
+/// the first is written.
+/// `bounds`: the first and last compared days, written only when there are comparisons.
+@export("backtest_kupiec")
+pub fn backtest_kupiec(
+    days: [i32], returns: [f64], present: [u8], quantiles: [f64], reasons: [u8]
+    confidence: f64, small_sample_below: u32
+    mut outcomes: [u8], mut counts: [u32], mut statistics: [f64], mut bounds: [i32]
+) -> u32 {
+    let n = days.len()
+    if returns.len() != n || present.len() != n || quantiles.len() != n || reasons.len() != n || outcomes.len() != n
+        || counts.len() != 6 || statistics.len() != 4 || bounds.len() != 2 { return WRONG_LENGTH }
+    try {
+        let series = dated_returns(days, returns, present)
+        let forecasts: Vec<engine.risk.Forecast> = Vec.with_capacity(n)
+        for i in 0..n {
+            let quantile: engine.risk.Quantile = match reasons[i] {
+                0 => .Value(quantiles[i])
+                1 => .Missing(.InsufficientHistory)
+                2 => .Missing(.ZeroVolatility)
+                _ => return UNKNOWN_REASON
+            }
+            let target: Option<std.time.Date> = if i + 1 < n { .Some(series[i + 1].date) } else { .None }
+            forecasts.push(engine.risk.Forecast { origin: series[i].date, target, quantile })
+        }
+        let result = engine.risk.backtest(series, forecasts, confidence, small_sample_below.to_u64())?
+        for i in 0..n {
+            outcomes[i] = match result.comparisons[i].outcome {
+                .Within => 0
+                .Exception => 1
+                .Excluded(.ReturnWithheld) => 2
+                .Excluded(.InsufficientHistory) => 3
+                .Excluded(.ZeroVolatility) => 4
+            }
+        }
+        let k: view engine.risk.Kupiec = result.kupiec
+        counts[0] = k.comparisons.to_u32()
+        counts[1] = k.exceptions.to_u32()
+        counts[2] = result.excluded.return_withheld.to_u32()
+        counts[3] = result.excluded.insufficient_history.to_u32()
+        counts[4] = result.excluded.zero_volatility.to_u32()
+        counts[5] = match k.diagnostic { .None => 0, .Some(.NoComparisons) => 1, .Some(.SmallSample) => 2 }
+        statistics[0] = k.expected_rate
+        if k.observed_rate is .Some(x) { statistics[1] = x }
+        if k.likelihood_ratio is .Some(x) { statistics[2] = x }
+        if k.p_value is .Some(x) { statistics[3] = x }
+        if result.first is .Some(d) { bounds[0] = std.time.days_from_civil(d).to_i32() }
+        if result.last is .Some(d) { bounds[1] = std.time.days_from_civil(d).to_i32() }
+        0
+    } catch {
+        e => refusal(e)
+    }
+}
+
+priv fn forecast(
+    model: engine.risk.Model, days: [i32], returns: [f64], present: [u8]
+    mut quantiles: [f64], mut reasons: [u8]
+) -> u32 {
+    let n = days.len()
+    if returns.len() != n || present.len() != n || quantiles.len() != n || reasons.len() != n { return WRONG_LENGTH }
+    try {
+        let series = dated_returns(days, returns, present)
+        let forecasts = model.forecasts(series)?
+        for i in 0..forecasts.len() {
+            match forecasts[i].quantile {
+                .Value(x) => { quantiles[i] = x; reasons[i] = 0 }
+                .Missing(.InsufficientHistory) => { reasons[i] = 1 }
+                .Missing(.ZeroVolatility) => { reasons[i] = 2 }
+            }
+        }
+        0
+    } catch {
+        e => refusal(e)
+    }
+}
+
+priv fn dated_returns(days: [i32], returns: [f64], present: [u8]) -> Vec<engine.risk.DatedReturn> {
+    let series: Vec<engine.risk.DatedReturn> = Vec.with_capacity(days.len())
+    for i in 0..days.len() {
+        let value: Option<f64> = if present[i] == 0 { .None } else { .Some(returns[i]) }
+        series.push(engine.risk.DatedReturn { date: std.time.civil_from_days(days[i].to_i64()), value })
+    }
+    series
+}

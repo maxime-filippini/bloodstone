@@ -315,7 +315,7 @@ function normalQuantile(probability: number): number {
   return (low + high) / 2;
 }
 
-/** The threshold at each date, or the reason there is none. */
+/** The quantile at each date, or the reason there is none. */
 function forecast(model: Model, returns: Maybe<number>[]): (number | string)[] {
   const tail = 1 - model.confidence;
   const valid: number[] = [];
@@ -341,13 +341,13 @@ function forecast(model: Model, returns: Maybe<number>[]): (number | string)[] {
   });
 }
 
-function compare(thresholds: (number | string)[], returns: Maybe<number>[]) {
+function compare(quantiles: (number | string)[], returns: Maybe<number>[]) {
   const excluded = { return_withheld: 0, insufficient_history: 0, zero_volatility: 0 };
   const exceptions = returns.map((r, i) => {
-    const threshold = thresholds[i - 1] ?? "insufficient_history";
+    const quantile = quantiles[i - 1] ?? "insufficient_history";
     if (r === null) excluded.return_withheld++;
-    else if (typeof threshold === "number") return r < threshold;
-    else excluded[threshold as keyof typeof excluded]++;
+    else if (typeof quantile === "number") return r < quantile;
+    else excluded[quantile as keyof typeof excluded]++;
     return null;
   });
   return { exceptions, excluded };
@@ -392,7 +392,7 @@ function kupiec(n: number, x: number, confidence: number, policy: Policy): Kupie
 const near = (actual: number, expected: number, tolerance: number, label: string) =>
   assert(Math.abs(actual - expected) <= tolerance, `${label}: ${actual} is not ${expected}`);
 
-function sameThresholds(actual: (number | string)[], expected: Maybe<number>[], label: string) {
+function sameQuantiles(actual: (number | string)[], expected: Maybe<number>[], label: string) {
   assert.equal(actual.length, expected.length, label);
   for (const [i, e] of expected.entries()) {
     const a = actual[i];
@@ -444,9 +444,9 @@ function computeSeries(input: { date: string; return: Maybe<number> }[], policy:
   const columns: Record<string, Maybe<number>[]> = {};
   const backtests: Series["backtests"] = {};
   for (const model of policy.models) {
-    const thresholds = forecast(model, returns);
-    columns[model.id] = thresholds.map((t) => (typeof t === "number" ? t : null));
-    const { exceptions, excluded } = compare(thresholds, returns);
+    const quantiles = forecast(model, returns);
+    columns[model.id] = quantiles.map((t) => (typeof t === "number" ? t : null));
+    const { exceptions, excluded } = compare(quantiles, returns);
     const compared = input.filter((_, i) => exceptions[i] !== null).map((r) => r.date);
     backtests[model.id] = {
       ...kupiec(compared.length, exceptions.filter(Boolean).length, model.confidence, policy),
@@ -493,7 +493,7 @@ const risk = read<{
     id: string;
     model: Model;
     returns: Maybe<number>[];
-    thresholds: Maybe<number>[];
+    quantiles: Maybe<number>[];
     exceptions: Maybe<boolean>[];
     excluded: Record<string, number>;
   }[];
@@ -502,10 +502,10 @@ const risk = read<{
 for (const { probability, value } of risk.normalQuantiles)
   near(normalQuantile(probability), value, 1e-14, `quantile ${probability}`);
 for (const c of risk.forecasts) {
-  const thresholds = forecast(c.model, c.returns);
-  sameThresholds(thresholds, c.thresholds, c.id);
+  const quantiles = forecast(c.model, c.returns);
+  sameQuantiles(quantiles, c.quantiles, c.id);
   assert.deepEqual(
-    compare(thresholds, c.returns),
+    compare(quantiles, c.returns),
     { exceptions: c.exceptions, excluded: c.excluded },
     c.id,
   );
@@ -519,7 +519,7 @@ assert.deepEqual(input, syntheticReturns(), "series.json returns");
 const recomputed = computeSeries(input, policy);
 for (const model of ["historical", "ewma"] as const) {
   const values = (s: Series) => s.rows.map((r) => r[model]);
-  sameThresholds(
+  sameQuantiles(
     values(recomputed).map((v) => v ?? "none"),
     values(series),
     `series ${model}`,
@@ -536,19 +536,19 @@ const tailLib = read<{
   dates: string[];
   series: ({ ewmaMean: number; returns: number[] } & Record<
     "historical" | "ewma",
-    { thresholds: Maybe<number>[]; kupiec: Kupiec }
+    { quantiles: Maybe<number>[]; kupiec: Kupiec }
   >)[];
 }>("tail-lib.json");
 for (const [i, s] of tailLib.series.entries()) {
   assert.equal(s.returns.length, tailLib.dates.length, `tail-lib ${i} dates`);
   for (const { id, ...model } of policy.models) {
     const expected = s[id as "historical" | "ewma"];
-    const thresholds = forecast(
+    const quantiles = forecast(
       model.type === "gaussian_ewma" ? { ...model, mean: s.ewmaMean } : model,
       s.returns,
     );
-    sameThresholds(thresholds, expected.thresholds, `tail-lib ${i} ${id}`);
-    const compared = compare(thresholds, s.returns).exceptions.filter((e) => e !== null);
+    sameQuantiles(quantiles, expected.quantiles, `tail-lib ${i} ${id}`);
+    const compared = compare(quantiles, s.returns).exceptions.filter((e) => e !== null);
     sameKupiec(
       kupiec(compared.length, compared.filter(Boolean).length, model.confidence, policy),
       expected.kupiec,
