@@ -1,0 +1,24 @@
+packages:
+  - packages/*
+  - apps/*
+  - infra
+
+# Exact versions. Every package refers to these with "catalog:".
+catalogMode: strict
+catalog:
+  "@alchemy.run/cloudflare": 2.0.0-beta.88
+  "@alchemy.run/cloudflare-runtime": 2.0.0-beta.88
+  "@cloudflare/workers-types": 5.20261117.1
+  "@effect/platform-node": 4.2.1
+  "@types/node": 24.19.5
+  alchemy: 2.0.0-beta.88
+  effect: 4.2.1
+  rolldown: 1.2.16
+  vite-plus: 1.11.1
+
+overrides:
+  vite@*: npm:@voidzero-dev/vite-plus-core@8.4.4001
+  vitest@*: 5.1.2
+
+allowBuilds:
+  workerd: true

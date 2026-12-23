@@ -1,0 +1,5 @@
+Package {
+    name: "engine"
+    src: "src"
+    ffi: Ffi { symbols: ["is_calendar_date"] }
+}

@@ -1,0 +1,25 @@
+namespace engine.calendar
+
+test "february follows the gregorian leap year rule" {
+    assert is_date(2024, 2, 29)
+    assert is_date(2000, 2, 29)
+    assert !is_date(2023, 2, 29)
+    assert !is_date(1900, 2, 29)
+}
+
+test "each month ends on its own last day" {
+    let last_days: Vec<u32> = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    for i in 0..last_days.len() {
+        let month = i.to_u32() + 1
+        assert is_date(2023, month, last_days[i])
+        assert !is_date(2023, month, last_days[i] + 1)
+    }
+}
+
+test "out of range parts are rejected" {
+    assert !is_date(0, 1, 1)
+    assert !is_date(10000, 1, 1)
+    assert !is_date(2024, 0, 1)
+    assert !is_date(2024, 13, 1)
+    assert !is_date(2024, 1, 0)
+}
