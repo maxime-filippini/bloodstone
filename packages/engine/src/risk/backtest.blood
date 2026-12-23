@@ -4,11 +4,11 @@ namespace engine.risk
 @derive(Copy, Eq)
 pub enum Exclusion { ReturnWithheld, InsufficientHistory, ZeroVolatility }
 
-/// How a realized return compares with the threshold set at the portfolio date before it.
+/// How a realized return compares with the quantile estimated at the portfolio date before it.
 @derive(Copy, Eq)
 pub enum Outcome {
     Within
-    /// The return is strictly below the threshold.
+    /// The return is strictly below the quantile.
     Exception
     Excluded(Exclusion)
 }
@@ -66,8 +66,8 @@ pub fn backtest(returns: [DatedReturn], forecasts: [Forecast], confidence: f64, 
     for i in 0..returns.len() {
         let date = returns[i].date
         // Nothing precedes the first return, so there is no history to forecast it from.
-        let prior: Threshold =
-            if i > 0 { forecasts[i - 1].threshold } else { .Missing(.InsufficientHistory) }
+        let prior: Quantile =
+            if i > 0 { forecasts[i - 1].quantile } else { .Missing(.InsufficientHistory) }
         let outcome = compare(returns[i].value, prior)
         match outcome {
             .Excluded(.ReturnWithheld) => { excluded.return_withheld += 1 }
@@ -102,13 +102,13 @@ priv fn check_forecasts(returns: [DatedReturn], forecasts: [Forecast]) fails { E
                 forecasts[i].target.is_none()
             }
         if !target_matches { fail Error.MisalignedForecast { at: i } }
-        if forecasts[i].threshold is .Value(x) && !std.f64.is_finite(x) { fail Error.NonFiniteThreshold { at: i } }
+        if forecasts[i].quantile is .Value(x) && !std.f64.is_finite(x) { fail Error.NonFiniteQuantile { at: i } }
     }
 }
 
-priv fn compare(realized: Option<f64>, threshold: Threshold) -> Outcome {
+priv fn compare(realized: Option<f64>, quantile: Quantile) -> Outcome {
     let .Some(x) = realized else { return .Excluded(.ReturnWithheld) }
-    match threshold {
+    match quantile {
         .Value(limit) => if x < limit { .Exception } else { .Within }
         .Missing(.InsufficientHistory) => .Excluded(.InsufficientHistory)
         .Missing(.ZeroVolatility) => .Excluded(.ZeroVolatility)

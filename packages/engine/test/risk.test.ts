@@ -71,7 +71,7 @@ const series = (days: number[], returns: Returns) => [
 ];
 
 const forecast = (model: Model, days: number[], returns: Returns) => {
-  const thresholds = new Float64Array(returns.length);
+  const quantiles = new Float64Array(returns.length);
   const reasons = new Uint8Array(returns.length);
   const status =
     model.type === "historical"
@@ -79,7 +79,7 @@ const forecast = (model: Model, days: number[], returns: Returns) => {
           ...series(days, returns),
           model.confidence,
           model.window,
-          thresholds,
+          quantiles,
           reasons,
         ])
       : call(engine.forecast_gaussian_ewma, [
@@ -88,10 +88,10 @@ const forecast = (model: Model, days: number[], returns: Returns) => {
           model.mean,
           model.decay,
           model.backcast,
-          thresholds,
+          quantiles,
           reasons,
         ]);
-  return { status, thresholds, reasons };
+  return { status, quantiles, reasons };
 };
 
 const OUTCOMES = ["within", "exception", "withheld", "insufficient_history", "zero_volatility"];
@@ -101,7 +101,7 @@ const backtest = (
   confidence: number,
   days: number[],
   returns: Returns,
-  thresholds: Float64Array,
+  quantiles: Float64Array,
   reasons: Uint8Array,
 ) => {
   const outcomes = new Uint8Array(returns.length);
@@ -110,7 +110,7 @@ const backtest = (
   const bounds = new Int32Array(2);
   const status = call(engine.backtest_kupiec, [
     ...series(days, returns),
-    thresholds,
+    quantiles,
     reasons,
     confidence,
     250,
@@ -161,7 +161,7 @@ const risk = await read<{
     id: string;
     model: Model;
     returns: Returns;
-    thresholds: Returns;
+    quantiles: Returns;
     exceptions: (boolean | null)[];
     excluded: Record<string, number>;
   }[];
@@ -178,16 +178,16 @@ const tailLib = await read<{
   dates: string[];
   series: ({ ewmaMean: number; returns: number[] } & Record<
     ModelId,
-    { thresholds: Returns; kupiec: Kupiec }
+    { quantiles: Returns; kupiec: Kupiec }
   >)[];
 }>("tail-lib.json");
 const oracles = await read<{
-  historical: { id: string; model: Model; returns: Returns; thresholds: Returns; kupiec: Kupiec }[];
+  historical: { id: string; model: Model; returns: Returns; quantiles: Returns; kupiec: Kupiec }[];
   gaussianEwma: {
     id: string;
     model: Model;
     returns: Returns;
-    thresholds: Returns;
+    quantiles: Returns;
     kupiec: Kupiec;
   }[];
   kupiec: (Kupiec & { id: string; confidence: number })[];
@@ -198,13 +198,13 @@ const near = (got: number | null, want: number | null, tolerance: number) => {
   expect(Math.abs(got - want)).toBeLessThanOrEqual(tolerance);
 };
 
-const expectThresholds = (got: ReturnType<typeof forecast>, want: Returns) => {
+const expectQuantiles = (got: ReturnType<typeof forecast>, want: Returns) => {
   expect(got.status).toBe(0);
   expect(Array.from(got.reasons, (reason) => reason !== 0)).toEqual(
     want.map((value) => value === null),
   );
   want.forEach((value, i) => {
-    if (value !== null) near(got.thresholds[i]!, value, 1e-10 * Math.abs(value));
+    if (value !== null) near(got.quantiles[i]!, value, 1e-10 * Math.abs(value));
   });
 };
 
@@ -218,11 +218,11 @@ const expectKupiec = (got: Kupiec, want: Kupiec) => {
   near(got.pValue, want.pValue, want.likelihoodRatio === 0 ? 1e-5 : 1e-10);
 };
 
-test.each(risk.forecasts)("$id", ({ model, returns, thresholds, exceptions, excluded }) => {
+test.each(risk.forecasts)("$id", ({ model, returns, quantiles, exceptions, excluded }) => {
   const days = consecutive(returns.length);
   const got = forecast(model, days, returns);
-  expectThresholds(got, thresholds);
-  const result = backtest(model.confidence, days, returns, got.thresholds, got.reasons);
+  expectQuantiles(got, quantiles);
+  const result = backtest(model.confidence, days, returns, got.quantiles, got.reasons);
   expect(
     result.outcomes.map((o) => (o === "exception" ? true : o === "within" ? false : null)),
   ).toEqual(exceptions);
@@ -230,7 +230,7 @@ test.each(risk.forecasts)("$id", ({ model, returns, thresholds, exceptions, excl
 });
 
 test.each(risk.kupiec)("Kupiec: $id", (want) => {
-  // The first date has no prior threshold, so it adds no comparison.
+  // The first date has no prior quantile, so it adds no comparison.
   const returns = [
     0,
     ...Array.from({ length: want.comparisons }, (_, i) => -(i < want.exceptions)),
@@ -250,19 +250,19 @@ test.each(policy.models)("the dated series with the $id model", ({ id, ...model 
   const days = dated.rows.map((row) => toDay(row.date));
   const returns = dated.rows.map((row) => row.return);
   const got = forecast(model, days, returns);
-  expectThresholds(
+  expectQuantiles(
     got,
     dated.rows.map((row) => row[id]),
   );
   const { excluded, first, last, ...kupiec } = dated.backtests[id];
-  const result = backtest(model.confidence, days, returns, got.thresholds, got.reasons);
+  const result = backtest(model.confidence, days, returns, got.quantiles, got.reasons);
   expectKupiec(result, kupiec);
   expect(result).toMatchObject({ excluded, first, last });
 
   // Later returns never change an earlier forecast.
   for (const length of [1, 20, 250, 251, 300]) {
     const prefix = forecast(model, days.slice(0, length), returns.slice(0, length));
-    expect(prefix.thresholds).toEqual(got.thresholds.slice(0, length));
+    expect(prefix.quantiles).toEqual(got.quantiles.slice(0, length));
     expect(prefix.reasons).toEqual(got.reasons.slice(0, length));
   }
 });
@@ -276,9 +276,9 @@ test.each([0, 1])("tail-lib series %i", (index) => {
       days,
       returns,
     );
-    expectThresholds(got, expected[id].thresholds);
+    expectQuantiles(got, expected[id].quantiles);
     expectKupiec(
-      backtest(model.confidence, days, returns, got.thresholds, got.reasons),
+      backtest(model.confidence, days, returns, got.quantiles, got.reasons),
       expected[id].kupiec,
     );
   }
@@ -307,27 +307,21 @@ const expectKupiecStrict = (got: Kupiec, want: Kupiec) => {
   }
 };
 
-test.each(oracles.historical)(
-  "oracle historical: $id",
-  ({ model, returns, thresholds, kupiec }) => {
-    const days = consecutive(returns.length);
-    const got = forecast(model, days, returns);
-    expectThresholds(got, thresholds);
-    expectKupiecStrict(
-      backtest(model.confidence, days, returns, got.thresholds, got.reasons),
-      kupiec,
-    );
-  },
-);
+test.each(oracles.historical)("oracle historical: $id", ({ model, returns, quantiles, kupiec }) => {
+  const days = consecutive(returns.length);
+  const got = forecast(model, days, returns);
+  expectQuantiles(got, quantiles);
+  expectKupiecStrict(backtest(model.confidence, days, returns, got.quantiles, got.reasons), kupiec);
+});
 
 test.each(oracles.gaussianEwma)(
   "oracle gaussian EWMA (arch): $id",
-  ({ model, returns, thresholds, kupiec }) => {
+  ({ model, returns, quantiles, kupiec }) => {
     const days = consecutive(returns.length);
     const got = forecast(model, days, returns);
-    expectThresholds(got, thresholds);
+    expectQuantiles(got, quantiles);
     expectKupiecStrict(
-      backtest(model.confidence, days, returns, got.thresholds, got.reasons),
+      backtest(model.confidence, days, returns, got.quantiles, got.reasons),
       kupiec,
     );
   },

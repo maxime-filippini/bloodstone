@@ -61,7 +61,7 @@ def oracle_ewma_quantile(confidence: float) -> float:
 
 def oracle_historical(returns: list[float | None], confidence: float, window: int) -> list[float | None]:
     valid: list[float] = []
-    thresholds: list[float | None] = []
+    quantiles: list[float | None] = []
     current: float | None = None
     alpha = 1.0 - confidence
     for r in returns:
@@ -69,8 +69,8 @@ def oracle_historical(returns: list[float | None], confidence: float, window: in
             valid.append(r)
             if len(valid) >= window:
                 current = float(np.quantile(valid[-window:], alpha, method="linear"))
-        thresholds.append(current)
-    return thresholds
+        quantiles.append(current)
+    return quantiles
 
 
 def oracle_gaussian_ewma(
@@ -99,7 +99,7 @@ def oracle_gaussian_ewma(
         variances = [None] * (backcast - 1) + [float(v) for v in sigma2]
 
     z = oracle_ewma_quantile(confidence)
-    thresholds: list[float | None] = []
+    quantiles: list[float | None] = []
     current: float | None = None
     valid_idx = 0
     for r in returns:
@@ -110,8 +110,8 @@ def oracle_gaussian_ewma(
                 current = None
             else:
                 current = float(mean + math.sqrt(v) * z)
-        thresholds.append(current)
-    return thresholds
+        quantiles.append(current)
+    return quantiles
 
 
 def oracle_kupiec(comparisons: int, exceptions: int, confidence: float, exact_zero: bool = False) -> dict[str, Any]:
@@ -164,7 +164,7 @@ def oracle_kupiec(comparisons: int, exceptions: int, confidence: float, exact_ze
 
 def oracle_backtest(
     returns: list[float | None],
-    thresholds: list[float | None],
+    quantiles: list[float | None],
     confidence: float,
 ) -> dict[str, Any]:
     comparisons = 0
@@ -172,7 +172,7 @@ def oracle_backtest(
     for i, r in enumerate(returns):
         if r is None or i == 0:
             continue
-        prior = thresholds[i - 1]
+        prior = quantiles[i - 1]
         if prior is None:
             continue
         comparisons += 1
@@ -256,7 +256,7 @@ def build_oracles() -> dict[str, Any]:
     ]
     historical_cases = []
     for case_id, conf, window, returns in historical_specs:
-        thresholds = oracle_historical(returns, conf, window)
+        quantiles = oracle_historical(returns, conf, window)
         historical_cases.append(
             {
                 "id": case_id,
@@ -267,8 +267,8 @@ def build_oracles() -> dict[str, Any]:
                     "interpolation": "linear",
                 },
                 "returns": returns,
-                "thresholds": thresholds,
-                "kupiec": oracle_backtest(returns, thresholds, conf),
+                "quantiles": quantiles,
+                "kupiec": oracle_backtest(returns, quantiles, conf),
             }
         )
 
@@ -294,7 +294,7 @@ def build_oracles() -> dict[str, Any]:
     ]
     ewma_cases = []
     for case_id, conf, mean, decay, backcast, returns in ewma_specs:
-        thresholds = oracle_gaussian_ewma(returns, conf, mean, decay, backcast)
+        quantiles = oracle_gaussian_ewma(returns, conf, mean, decay, backcast)
         ewma_cases.append(
             {
                 "id": case_id,
@@ -306,8 +306,8 @@ def build_oracles() -> dict[str, Any]:
                     "backcast": backcast,
                 },
                 "returns": returns,
-                "thresholds": thresholds,
-                "kupiec": oracle_backtest(returns, thresholds, conf),
+                "quantiles": quantiles,
+                "kupiec": oracle_backtest(returns, quantiles, conf),
             }
         )
 

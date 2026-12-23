@@ -21,24 +21,25 @@ pub enum Model {
     GaussianEwma { confidence: f64, mean: f64, decay: f64, backcast: u64 }
 }
 
-/// Why an origin has no threshold.
+/// Why an origin has no quantile.
 @derive(Copy, Eq)
-pub enum MissingThreshold { InsufficientHistory, ZeroVolatility }
+pub enum MissingQuantile { InsufficientHistory, ZeroVolatility }
 
-/// A signed return: a loss is negative.
+/// The value-at-risk estimate: the lower quantile of the next return, at the model's confidence.
+/// It is a signed return, so a loss is negative.
 @derive(Copy)
-pub enum Threshold {
+pub enum Quantile {
     Value(f64)
-    Missing(MissingThreshold)
+    Missing(MissingQuantile)
 }
 
-/// The threshold set at the close of `origin` for the return ending on `target`, the next
+/// The quantile estimated at the close of `origin` for the return ending on `target`, the next
 /// portfolio date. The latest origin has no target yet.
 @derive(Copy)
 pub struct Forecast {
     pub origin: std.time.Date
     pub target: Option<std.time.Date>
-    pub threshold: Threshold
+    pub quantile: Quantile
 }
 
 /// Input the models refuse. `at` is the position of the first offending row.
@@ -52,14 +53,14 @@ pub enum Error {
     UnorderedDate { at: u64 }
     NonFiniteReturn { at: u64 }
     MisalignedForecast { at: u64 }
-    NonFiniteThreshold { at: u64 }
+    NonFiniteQuantile { at: u64 }
 }
 
 /// One forecast per return, in the same order. Each uses only the returns up to its origin.
 pub fn Model.forecasts(m: Model, returns: [DatedReturn]) -> Vec<Forecast> fails { Error } {
     check_model(m)?
     check_returns(returns)?
-    let thresholds = match m {
+    let quantiles = match m {
         .Historical { confidence, window, interpolation } =>
             historical(returns, confidence, window, interpolation)
         .GaussianEwma { confidence, mean, decay, backcast } =>
@@ -69,7 +70,7 @@ pub fn Model.forecasts(m: Model, returns: [DatedReturn]) -> Vec<Forecast> fails 
     for i in 0..returns.len() {
         let target: Option<std.time.Date> =
             if i + 1 < returns.len() { .Some(returns[i + 1].date) } else { .None }
-        forecasts.push(Forecast { origin: returns[i].date, target, threshold: thresholds[i] })
+        forecasts.push(Forecast { origin: returns[i].date, target, quantile: quantiles[i] })
     }
     forecasts
 }
@@ -106,12 +107,12 @@ priv fn check_returns(returns: [DatedReturn]) fails { Error } {
     }
 }
 
-priv fn historical(returns: [DatedReturn], confidence: f64, window: u64, interpolation: Interpolation) -> Vec<Threshold> {
-    let thresholds: Vec<Threshold> = Vec.with_capacity(returns.len())
+priv fn historical(returns: [DatedReturn], confidence: f64, window: u64, interpolation: Interpolation) -> Vec<Quantile> {
+    let quantiles: Vec<Quantile> = Vec.with_capacity(returns.len())
     let valid: Vec<f64> = []
     // The last `window` entries of `valid`, in ascending order.
     let sorted: Vec<f64> = []
-    let current: Threshold = .Missing(.InsufficientHistory)
+    let current: Quantile = .Missing(.InsufficientHistory)
     for r in returns {
         if r.value is .Some(x) {
             if valid.len() >= window {
@@ -132,9 +133,9 @@ priv fn historical(returns: [DatedReturn], confidence: f64, window: u64, interpo
                 })
             }
         }
-        thresholds.push(current)
+        quantiles.push(current)
     }
-    thresholds
+    quantiles
 }
 
 /// Relative tolerance for snapping a quantile position to a whole number. `1 - confidence` is
@@ -154,9 +155,9 @@ priv fn linear_quantile(sorted: [f64], probability: f64) -> f64 {
     sorted[i] + (position - below) * (sorted[i + 1] - sorted[i])
 }
 
-priv fn gaussian_ewma(returns: [DatedReturn], confidence: f64, mean: f64, decay: f64, backcast: u64) -> Vec<Threshold> fails { Error } {
-    let thresholds: Vec<Threshold> = Vec.with_capacity(returns.len())
-    let quantile = if confidence >= 0.5 { normal_quantile(1.0 - confidence) } else { -normal_quantile(confidence) }
+priv fn gaussian_ewma(returns: [DatedReturn], confidence: f64, mean: f64, decay: f64, backcast: u64) -> Vec<Quantile> fails { Error } {
+    let quantiles: Vec<Quantile> = Vec.with_capacity(returns.len())
+    let standard_quantile = if confidence >= 0.5 { normal_quantile(1.0 - confidence) } else { -normal_quantile(confidence) }
     let count: u64 = 0
     let sum_of_squares: f64 = 0.0
     let variance: f64 = 0.0
@@ -170,15 +171,15 @@ priv fn gaussian_ewma(returns: [DatedReturn], confidence: f64, mean: f64, decay:
                 variance = decay * variance + (1.0 - decay) * (x * x)
             }
         }
-        let threshold: Threshold =
+        let quantile: Quantile =
             if count < backcast { .Missing(.InsufficientHistory) }
             else if variance == 0.0 { .Missing(.ZeroVolatility) }
             else {
-                let value = mean + std.f64.sqrt(variance) * quantile
-                if !std.f64.is_finite(value) { fail Error.NonFiniteThreshold { at: i } }
+                let value = mean + std.f64.sqrt(variance) * standard_quantile
+                if !std.f64.is_finite(value) { fail Error.NonFiniteQuantile { at: i } }
                 .Value(value)
             }
-        thresholds.push(threshold)
+        quantiles.push(quantile)
     }
-    thresholds
+    quantiles
 }

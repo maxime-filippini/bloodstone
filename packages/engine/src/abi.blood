@@ -24,34 +24,34 @@ priv fn refusal(e: engine.risk.Error) -> u32 {
         .UnorderedDate { .. } => 8
         .NonFiniteReturn { .. } => 9
         .MisalignedForecast { .. } => 10
-        .NonFiniteThreshold { .. } => 11
+        .NonFiniteQuantile { .. } => 11
     }
 }
 
-/// Historical simulation. `reasons` is 0 where `thresholds` holds a value, 1 for insufficient
+/// Historical simulation. `reasons` is 0 where `quantiles` holds a value, 1 for insufficient
 /// history and 2 for zero volatility. Row i forecasts the return of row i + 1.
 @export("forecast_historical")
 pub fn forecast_historical(
     days: [i32], returns: [f64], present: [u8], confidence: f64, window: u32
-    mut thresholds: [f64], mut reasons: [u8]
+    mut quantiles: [f64], mut reasons: [u8]
 ) -> u32 {
     let model = engine.risk.Model.Historical { confidence, window: window.to_u64(), interpolation: .Linear }
-    forecast(model, days, returns, present, mut thresholds, mut reasons)
+    forecast(model, days, returns, present, mut quantiles, mut reasons)
 }
 
 /// Gaussian EWMA, with the outputs of `forecast_historical`.
 @export("forecast_gaussian_ewma")
 pub fn forecast_gaussian_ewma(
     days: [i32], returns: [f64], present: [u8], confidence: f64, mean: f64, decay: f64, backcast: u32
-    mut thresholds: [f64], mut reasons: [u8]
+    mut quantiles: [f64], mut reasons: [u8]
 ) -> u32 {
     let model = engine.risk.Model.GaussianEwma { confidence, mean, decay, backcast: backcast.to_u64() }
-    forecast(model, days, returns, present, mut thresholds, mut reasons)
+    forecast(model, days, returns, present, mut quantiles, mut reasons)
 }
 
 /// Compares returns with the forecasts of either model.
 ///
-/// `outcomes`, per date: 0 within the threshold, 1 an exception, 2 the return is withheld, 3
+/// `outcomes`, per date: 0 at or above the quantile, 1 an exception, 2 the return is withheld, 3
 /// insufficient history, 4 zero volatility.
 /// `counts`: comparisons, exceptions, then the exclusions in the order of `outcomes`, then the
 /// diagnostic: 0 none, 1 no comparisons, 2 a small sample.
@@ -60,25 +60,25 @@ pub fn forecast_gaussian_ewma(
 /// `bounds`: the first and last compared days, written only when there are comparisons.
 @export("backtest_kupiec")
 pub fn backtest_kupiec(
-    days: [i32], returns: [f64], present: [u8], thresholds: [f64], reasons: [u8]
+    days: [i32], returns: [f64], present: [u8], quantiles: [f64], reasons: [u8]
     confidence: f64, small_sample_below: u32
     mut outcomes: [u8], mut counts: [u32], mut statistics: [f64], mut bounds: [i32]
 ) -> u32 {
     let n = days.len()
-    if returns.len() != n || present.len() != n || thresholds.len() != n || reasons.len() != n || outcomes.len() != n
+    if returns.len() != n || present.len() != n || quantiles.len() != n || reasons.len() != n || outcomes.len() != n
         || counts.len() != 6 || statistics.len() != 4 || bounds.len() != 2 { return WRONG_LENGTH }
     try {
         let series = dated_returns(days, returns, present)
         let forecasts: Vec<engine.risk.Forecast> = Vec.with_capacity(n)
         for i in 0..n {
-            let threshold: engine.risk.Threshold = match reasons[i] {
-                0 => .Value(thresholds[i])
+            let quantile: engine.risk.Quantile = match reasons[i] {
+                0 => .Value(quantiles[i])
                 1 => .Missing(.InsufficientHistory)
                 2 => .Missing(.ZeroVolatility)
                 _ => return UNKNOWN_REASON
             }
             let target: Option<std.time.Date> = if i + 1 < n { .Some(series[i + 1].date) } else { .None }
-            forecasts.push(engine.risk.Forecast { origin: series[i].date, target, threshold })
+            forecasts.push(engine.risk.Forecast { origin: series[i].date, target, quantile })
         }
         let result = engine.risk.backtest(series, forecasts, confidence, small_sample_below.to_u64())?
         for i in 0..n {
@@ -111,16 +111,16 @@ pub fn backtest_kupiec(
 
 priv fn forecast(
     model: engine.risk.Model, days: [i32], returns: [f64], present: [u8]
-    mut thresholds: [f64], mut reasons: [u8]
+    mut quantiles: [f64], mut reasons: [u8]
 ) -> u32 {
     let n = days.len()
-    if returns.len() != n || present.len() != n || thresholds.len() != n || reasons.len() != n { return WRONG_LENGTH }
+    if returns.len() != n || present.len() != n || quantiles.len() != n || reasons.len() != n { return WRONG_LENGTH }
     try {
         let series = dated_returns(days, returns, present)
         let forecasts = model.forecasts(series)?
         for i in 0..forecasts.len() {
-            match forecasts[i].threshold {
-                .Value(x) => { thresholds[i] = x; reasons[i] = 0 }
+            match forecasts[i].quantile {
+                .Value(x) => { quantiles[i] = x; reasons[i] = 0 }
                 .Missing(.InsufficientHistory) => { reasons[i] = 1 }
                 .Missing(.ZeroVolatility) => { reasons[i] = 2 }
             }

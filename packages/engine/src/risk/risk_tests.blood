@@ -9,7 +9,7 @@ priv fn read_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoEr
 priv fn close_to(got: f64, want: f64, tolerance: f64) -> bool { std.f64.abs(got - want) <= tolerance }
 
 /// Relative 1e-10, and exact for an expected zero.
-priv fn matches_threshold(got: Threshold, want: Option<f64>) -> bool {
+priv fn matches_quantile(got: Quantile, want: Option<f64>) -> bool {
     match got {
         .Value(x) => want is .Some(w) && close_to(x, w, 1e-10 * std.f64.abs(w))
         .Missing(_) => want.is_none()
@@ -99,9 +99,9 @@ priv fn assert_kupiec(got: Kupiec, want: std.json.Cursor) needs { std.test.Asser
 
 priv fn assert_same_forecasts(got: [Forecast], want: [Forecast]) needs { std.test.Asserts } {
     for i in 0..got.len() {
-        assert match got[i].threshold {
-            .Value(x) => want[i].threshold is .Value(y) && std.f64.to_bits(x) == std.f64.to_bits(y)
-            .Missing(r) => want[i].threshold is .Missing(q) && r == q
+        assert match got[i].quantile {
+            .Value(x) => want[i].quantile is .Value(y) && std.f64.to_bits(x) == std.f64.to_bits(y)
+            .Missing(r) => want[i].quantile is .Missing(q) && r == q
         }
     }
 }
@@ -131,10 +131,10 @@ test "every small forecast case matches, with its exceptions and exclusions" {
         while cases.next_elem()? is .Some(c) {
             let model = parse_model(c.field("model")?)?
             let returns = dated(parse_numbers(c.field("returns")?)?)
-            let thresholds = parse_numbers(c.field("thresholds")?)?
+            let quantiles = parse_numbers(c.field("quantiles")?)?
             let forecasts = model.forecasts(returns)?
-            assert forecasts.len() == thresholds.len()
-            for i in 0..forecasts.len() { assert matches_threshold(forecasts[i].threshold, thresholds[i]) }
+            assert forecasts.len() == quantiles.len()
+            for i in 0..forecasts.len() { assert matches_quantile(forecasts[i].quantile, quantiles[i]) }
 
             let result = backtest(returns, forecasts, model.confidence(), 250)?
             let exceptions = c.field("exceptions")?
@@ -175,18 +175,18 @@ test "the dated series matches with the policy's models" {
         let doc = std.json.Cursor.new(text)
         for id in ["historical", "ewma"] {
             let returns: Vec<DatedReturn> = []
-            let thresholds: Vec<Option<f64>> = []
+            let quantiles: Vec<Option<f64>> = []
             let rows = doc.field("rows")?
             while rows.next_elem()? is .Some(row) {
                 let date = std.time.parse_date(row.field("date")?.as_str()?)?
                 returns.push(DatedReturn { date, value: row.opt_f64("return")? })
-                thresholds.push(row.opt_f64(id)?)
+                quantiles.push(row.opt_f64(id)?)
             }
             assert returns.len() == 400
             let model = policy_model(id)?
             let forecasts = model.forecasts(returns)?
             for i in 0..400 {
-                assert matches_threshold(forecasts[i].threshold, thresholds[i])
+                assert matches_quantile(forecasts[i].quantile, quantiles[i])
                 assert std.time.days_from_civil(forecasts[i].origin) == std.time.days_from_civil(returns[i].date)
                 if i < 399 {
                     assert same_date(forecasts[i].target, std.time.format_date(returns[i + 1].date))
@@ -224,9 +224,9 @@ test "the tail-lib reference series match" {
                     other => other
                 }
                 let want = s.field(id)?
-                let thresholds = parse_numbers(want.field("thresholds")?)?
+                let quantiles = parse_numbers(want.field("quantiles")?)?
                 let forecasts = model.forecasts(returns)?
-                for i in 0..600 { assert matches_threshold(forecasts[i].threshold, thresholds[i]) }
+                for i in 0..600 { assert matches_quantile(forecasts[i].quantile, quantiles[i]) }
                 let got = backtest(returns, forecasts, model.confidence(), 250)?
                 assert_kupiec(got.kupiec, want.field("kupiec")?)?
             }
@@ -267,8 +267,8 @@ test "a whole quantile position returns the observation itself" {
     let model = Model.Historical { confidence: 0.9, window: 11, interpolation: .Linear }
     let returns = valued([0.05, -0.03, 0.01, 0.02, -0.07, 0.04, 0.03, 0.06, 0.07, 0.08, 0.09, -0.03])
     let forecasts = model.forecasts(returns)?
-    assert forecasts[10].threshold is .Value(x) && x == -0.03
-    // The last return equals that threshold.
+    assert forecasts[10].quantile is .Value(x) && x == -0.03
+    // The last return equals that quantile.
     let result = backtest(returns, forecasts, 0.9, 250)?
     assert result.kupiec.comparisons == 1
     assert result.kupiec.exceptions == 0
@@ -277,8 +277,8 @@ test "a whole quantile position returns the observation itself" {
 test "a window of one return is its own quantile" {
     let model = Model.Historical { confidence: 0.99, window: 1, interpolation: .Linear }
     let forecasts = model.forecasts(valued([0.02, -0.01]))?
-    assert forecasts[0].threshold is .Value(x) && x == 0.02
-    assert forecasts[1].threshold is .Value(y) && y == -0.01
+    assert forecasts[0].quantile is .Value(x) && x == 0.02
+    assert forecasts[1].quantile is .Value(y) && y == -0.01
 }
 
 test "an empty series has no forecasts and no comparisons" {
@@ -313,7 +313,7 @@ test "impossible settings and series are refused" {
     assert refusal(historical, [returns[1], returns[0]]) == .Some(.UnorderedDate { at: 1 })
 }
 
-test "a backtest refuses forecasts from other dates and thresholds that are not numbers" {
+test "a backtest refuses forecasts from other dates and quantiles that are not numbers" {
     let model = Model.Historical { confidence: 0.99, window: 1, interpolation: .Linear }
     let returns = valued([0.01, 0.02, 0.03])
     let forecasts = model.forecasts(returns.view_of()[0..2])?
@@ -334,18 +334,18 @@ test "a backtest refuses forecasts from other dates and thresholds that are not 
         .Err(e) => assert e == .MisalignedForecast { at: 2 }
     }
     let unbounded = model.forecasts(returns)?
-    unbounded[1] = Forecast { threshold: .Value(std.f64.NAN), ..unbounded[1] }
+    unbounded[1] = Forecast { quantile: .Value(std.f64.NAN), ..unbounded[1] }
     match (try backtest(returns, unbounded, 0.99, 250)) {
         .Ok(_) => assert false
-        .Err(e) => assert e == .NonFiniteThreshold { at: 1 }
+        .Err(e) => assert e == .NonFiniteQuantile { at: 1 }
     }
 }
 
-test "Gaussian EWMA refuses returns whose squared variance overflows to a non-finite threshold" {
+test "Gaussian EWMA refuses returns whose squared variance overflows to a non-finite quantile" {
     let model = Model.GaussianEwma { confidence: 0.99, mean: 0.0, decay: 0.94, backcast: 1 }
-    assert refusal(model, valued([1e200])) == .Some(.NonFiniteThreshold { at: 0 })
+    assert refusal(model, valued([1e200])) == .Some(.NonFiniteQuantile { at: 0 })
     let half = Model.GaussianEwma { confidence: 0.5, mean: 0.0, decay: 0.94, backcast: 1 }
-    assert refusal(half, valued([1e200])) == .Some(.NonFiniteThreshold { at: 0 })
+    assert refusal(half, valued([1e200])) == .Some(.NonFiniteQuantile { at: 0 })
 }
 
 test "whole quantile positions snap without snapping genuinely fractional positions" {
@@ -355,7 +355,7 @@ test "whole quantile positions snap without snapping genuinely fractional positi
     for i in 0..21 { xs.push(i.to_f64() * 0.01) }
     xs.push(0.01)
     let f95 = m95.forecasts(valued(xs))?
-    assert f95[20].threshold is .Value(v) && v == 0.01
+    assert f95[20].quantile is .Value(v) && v == 0.01
     let bt = backtest(valued(xs), f95, 0.95, 250)?
     assert bt.kupiec.comparisons == 1 && bt.kupiec.exceptions == 0
 
@@ -364,7 +364,7 @@ test "whole quantile positions snap without snapping genuinely fractional positi
     let ys: Vec<f64> = []
     for i in 0..10 { ys.push(i.to_f64()) }
     let f_tail = m_tail.forecasts(valued(ys))?
-    assert f_tail[9].threshold is .Value(w) && close_to(w, 9e-10, 1e-15)
+    assert f_tail[9].quantile is .Value(w) && close_to(w, 9e-10, 1e-15)
 }
 
 priv fn assert_kupiec_strict(got: Kupiec, want: std.json.Cursor) needs { std.test.Asserts } fails { std.json.Bad } {
@@ -418,10 +418,10 @@ test "historical VaR matches numpy.quantile(method=linear) and scipy Kupiec orac
         while cases.next_elem()? is .Some(c) {
             let model = parse_model(c.field("model")?)?
             let returns = dated(parse_numbers(c.field("returns")?)?)
-            let thresholds = parse_numbers(c.field("thresholds")?)?
+            let quantiles = parse_numbers(c.field("quantiles")?)?
             let forecasts = model.forecasts(returns)?
-            assert forecasts.len() == thresholds.len()
-            for i in 0..forecasts.len() { assert matches_threshold(forecasts[i].threshold, thresholds[i]) }
+            assert forecasts.len() == quantiles.len()
+            for i in 0..forecasts.len() { assert matches_quantile(forecasts[i].quantile, quantiles[i]) }
             let bt = backtest(returns, forecasts, model.confidence(), 250)?
             assert_kupiec_strict(bt.kupiec, c.field("kupiec")?)?
             seen += 1
@@ -438,10 +438,10 @@ test "Gaussian EWMA matches arch.univariate.EWMAVariance and scipy oracles" {
         while cases.next_elem()? is .Some(c) {
             let model = parse_model(c.field("model")?)?
             let returns = dated(parse_numbers(c.field("returns")?)?)
-            let thresholds = parse_numbers(c.field("thresholds")?)?
+            let quantiles = parse_numbers(c.field("quantiles")?)?
             let forecasts = model.forecasts(returns)?
-            assert forecasts.len() == thresholds.len()
-            for i in 0..forecasts.len() { assert matches_threshold(forecasts[i].threshold, thresholds[i]) }
+            assert forecasts.len() == quantiles.len()
+            for i in 0..forecasts.len() { assert matches_quantile(forecasts[i].quantile, quantiles[i]) }
             let bt = backtest(returns, forecasts, model.confidence(), 250)?
             assert_kupiec_strict(bt.kupiec, c.field("kupiec")?)?
             seen += 1
