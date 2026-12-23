@@ -1,0 +1,25 @@
+{
+  "policyVersion": 1,
+  "valuation": {
+    "maxQuoteAgeDays": 14,
+    "adjustmentResidual": { "min": 0.99, "max": 1.15 }
+  },
+  "models": [
+    {
+      "id": "historical",
+      "type": "historical",
+      "confidence": 0.99,
+      "window": 250,
+      "interpolation": "linear"
+    },
+    {
+      "id": "ewma",
+      "type": "gaussian_ewma",
+      "confidence": 0.99,
+      "mean": 0,
+      "decay": 0.94,
+      "backcast": 20
+    }
+  ],
+  "backtest": { "type": "kupiec_pof", "sample": "whole", "smallSampleBelow": 250 }
+}

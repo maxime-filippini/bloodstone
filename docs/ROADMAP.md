@@ -86,6 +86,6 @@ Independent additions after their own prerequisites. Native offload is condition
 
 ## Coordinating changes
 
-Keep the root toolchain and CI in the workspace issue. Own generated files through their generator. Agree on the fixture directory and the versioned message shapes before merging producers and consumers. Keep one author responsible for each D1 migration range and serialize changes to the deployment entrypoint. Parallel work can use fixtures and adapters at these boundaries.
+Keep the root toolchain and CI in the workspace issue. Own generated files through their generator. Financial fixtures live in [`fixtures/financial`](../fixtures/financial/README.md). Agree on the versioned message shapes before merging producers and consumers. Keep one author responsible for each D1 migration range and serialize changes to the deployment entrypoint. Parallel work can use fixtures and adapters at these boundaries.
 
 A completed issue includes the relevant tests, any contract or documentation changes and a way to reproduce the result. For staging or production work, record a sanitized outcome and the build identity. Never paste secrets or real portfolios into public issues.

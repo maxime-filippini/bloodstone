@@ -1,0 +1,1466 @@
+{
+  "policyVersion": 1,
+  "cases": [
+    {
+      "id": "foreign-asset",
+      "shows": "A price move from 100 to 102 and a rate move from 1.10 to 1.12. The deposit at the ending close changes nothing.",
+      "asOf": "2024-03-05",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            }
+          ]
+        },
+        {
+          "date": "2024-03-05",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            },
+            {
+              "currency": "EUR",
+              "amount": "5000"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "EUR",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-05",
+              "close": 102,
+              "adjustedClose": 102
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {
+        "EUR/USD": [
+          {
+            "date": "2024-03-04",
+            "rate": 1.1
+          },
+          {
+            "date": "2024-03-05",
+            "rate": 1.12
+          }
+        ]
+      },
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": 0.03854545454545454,
+            "exact": "53/1375"
+          }
+        ]
+      }
+    },
+    {
+      "id": "foreign-cash",
+      "shows": "Cash earns no interest, so only the rate moves it. With no security held, the FX calendar sets the dates.",
+      "asOf": "2024-03-05",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "currency": "EUR",
+              "amount": "500"
+            }
+          ]
+        }
+      ],
+      "securities": {},
+      "fx": {
+        "EUR/USD": [
+          {
+            "date": "2024-03-04",
+            "rate": 1.1
+          },
+          {
+            "date": "2024-03-05",
+            "rate": 1.12
+          }
+        ]
+      },
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": 0.01818181818181818,
+            "exact": "1/55"
+          }
+        ]
+      }
+    },
+    {
+      "id": "two-security-week",
+      "shows": "Two currencies, foreign cash, a self-financed rebalance at the close of the 6th, a holiday in ALFA's market on the 7th and a deposit at the close of the 8th.",
+      "asOf": "2024-03-11",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": ["2024-03-07"],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            },
+            {
+              "asset": "BETA",
+              "quantity": "20"
+            },
+            {
+              "currency": "EUR",
+              "amount": "500"
+            }
+          ]
+        },
+        {
+          "date": "2024-03-06",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "5"
+            },
+            {
+              "asset": "BETA",
+              "quantity": "31"
+            },
+            {
+              "currency": "EUR",
+              "amount": "525"
+            }
+          ]
+        },
+        {
+          "date": "2024-03-08",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "5"
+            },
+            {
+              "asset": "BETA",
+              "quantity": "31"
+            },
+            {
+              "currency": "EUR",
+              "amount": "1525"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "EUR",
+          "market": "SOUTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-05",
+              "close": 102,
+              "adjustedClose": 102
+            },
+            {
+              "date": "2024-03-06",
+              "close": 105,
+              "adjustedClose": 105
+            },
+            {
+              "date": "2024-03-08",
+              "close": 108,
+              "adjustedClose": 108
+            },
+            {
+              "date": "2024-03-11",
+              "close": 107,
+              "adjustedClose": 107
+            }
+          ],
+          "splits": []
+        },
+        "BETA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 50,
+              "adjustedClose": 50
+            },
+            {
+              "date": "2024-03-05",
+              "close": 51,
+              "adjustedClose": 51
+            },
+            {
+              "date": "2024-03-06",
+              "close": 50,
+              "adjustedClose": 50
+            },
+            {
+              "date": "2024-03-07",
+              "close": 52,
+              "adjustedClose": 52
+            },
+            {
+              "date": "2024-03-08",
+              "close": 51,
+              "adjustedClose": 51
+            },
+            {
+              "date": "2024-03-11",
+              "close": 52,
+              "adjustedClose": 52
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {
+        "EUR/USD": [
+          {
+            "date": "2024-03-04",
+            "rate": 1.1
+          },
+          {
+            "date": "2024-03-05",
+            "rate": 1.12
+          },
+          {
+            "date": "2024-03-06",
+            "rate": 1.1
+          },
+          {
+            "date": "2024-03-07",
+            "rate": 1.12
+          },
+          {
+            "date": "2024-03-08",
+            "rate": 1.11
+          },
+          {
+            "date": "2024-03-11",
+            "rate": 1.12
+          }
+        ]
+      },
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": 0.027320754716981133,
+            "exact": "181/6625"
+          },
+          {
+            "date": "2024-03-06",
+            "value": -0.006391419335880106,
+            "exact": "-87/13612"
+          },
+          {
+            "date": "2024-03-07",
+            "value": 0.030683918669131238,
+            "exact": "83/2705"
+          },
+          {
+            "date": "2024-03-08",
+            "value": -0.008913199426111908,
+            "exact": "-497/55760"
+          },
+          {
+            "date": "2024-03-11",
+            "value": 0.011889547267727818,
+            "exact": "307/25821"
+          }
+        ]
+      }
+    },
+    {
+      "id": "closed-everywhere",
+      "shows": "No held security trades on the 5th, so it is not a portfolio date. The rate move of both days lands on the 6th.",
+      "asOf": "2024-03-06",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": ["2024-03-05"],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "EUR",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-06",
+              "close": 102,
+              "adjustedClose": 102
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {
+        "EUR/USD": [
+          {
+            "date": "2024-03-04",
+            "rate": 1.1
+          },
+          {
+            "date": "2024-03-05",
+            "rate": 1.11
+          },
+          {
+            "date": "2024-03-06",
+            "rate": 1.12
+          }
+        ]
+      },
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-06",
+            "value": 0.03854545454545454,
+            "exact": "53/1375"
+          }
+        ]
+      }
+    },
+    {
+      "id": "weekend-snapshot",
+      "shows": "A snapshot dated Saturday the 9th first matters for the interval that starts at Monday's close.",
+      "asOf": "2024-03-12",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-08",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            }
+          ]
+        },
+        {
+          "date": "2024-03-09",
+          "holdings": [
+            {
+              "asset": "BETA",
+              "quantity": "10"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-08",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-11",
+              "close": 101,
+              "adjustedClose": 101
+            },
+            {
+              "date": "2024-03-12",
+              "close": 90,
+              "adjustedClose": 90
+            }
+          ],
+          "splits": []
+        },
+        "BETA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-08",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-11",
+              "close": 200,
+              "adjustedClose": 200
+            },
+            {
+              "date": "2024-03-12",
+              "close": 204,
+              "adjustedClose": 204
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {},
+      "expected": {
+        "baseDate": "2024-03-08",
+        "returns": [
+          {
+            "date": "2024-03-11",
+            "value": 0.01,
+            "exact": "1/100"
+          },
+          {
+            "date": "2024-03-12",
+            "value": 0.02,
+            "exact": "1/50"
+          }
+        ]
+      }
+    },
+    {
+      "id": "dividend",
+      "shows": "A dividend of 2 goes ex on the 5th. The adjusted closes make that day flat, and the 6th starts from the raw close of 98.",
+      "asOf": "2024-03-06",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            },
+            {
+              "currency": "USD",
+              "amount": "1000"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 98
+            },
+            {
+              "date": "2024-03-05",
+              "close": 98,
+              "adjustedClose": 98
+            },
+            {
+              "date": "2024-03-06",
+              "close": 99.96,
+              "adjustedClose": 99.96
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {},
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": 0,
+            "exact": "0"
+          },
+          {
+            "date": "2024-03-06",
+            "value": 0.009898989898989899,
+            "exact": "49/4950"
+          }
+        ]
+      }
+    },
+    {
+      "id": "split",
+      "shows": "A 2-for-1 split goes ex on the 5th. The 10 shares count as 20 from that close.",
+      "asOf": "2024-03-06",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            },
+            {
+              "currency": "USD",
+              "amount": "1000"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 50
+            },
+            {
+              "date": "2024-03-05",
+              "close": 51,
+              "adjustedClose": 51
+            },
+            {
+              "date": "2024-03-06",
+              "close": 52,
+              "adjustedClose": 52
+            }
+          ],
+          "splits": [
+            {
+              "exDate": "2024-03-05",
+              "newShares": 2,
+              "oldShares": 1
+            }
+          ]
+        }
+      },
+      "fx": {},
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": 0.01,
+            "exact": "1/100"
+          },
+          {
+            "date": "2024-03-06",
+            "value": 0.009900990099009901,
+            "exact": "1/101"
+          }
+        ]
+      }
+    },
+    {
+      "id": "split-and-snapshot",
+      "shows": "The same split with a snapshot dated on the ex-date. Its 20 shares are already post-split and are not doubled.",
+      "asOf": "2024-03-06",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            },
+            {
+              "currency": "USD",
+              "amount": "1000"
+            }
+          ]
+        },
+        {
+          "date": "2024-03-05",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "20"
+            },
+            {
+              "currency": "USD",
+              "amount": "1000"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 50
+            },
+            {
+              "date": "2024-03-05",
+              "close": 51,
+              "adjustedClose": 51
+            },
+            {
+              "date": "2024-03-06",
+              "close": 52,
+              "adjustedClose": 52
+            }
+          ],
+          "splits": [
+            {
+              "exDate": "2024-03-05",
+              "newShares": 2,
+              "oldShares": 1
+            }
+          ]
+        }
+      },
+      "fx": {},
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": 0.01,
+            "exact": "1/100"
+          },
+          {
+            "date": "2024-03-06",
+            "value": 0.009900990099009901,
+            "exact": "1/101"
+          }
+        ]
+      }
+    },
+    {
+      "id": "split-on-closed-day",
+      "shows": "SOUTH is closed on the 5th, the declared ex-date, so the 10 shares and the carried close of 100 stay pre-split until the 6th.",
+      "asOf": "2024-03-07",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": ["2024-03-05"],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            },
+            {
+              "asset": "BETA",
+              "quantity": "10"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "USD",
+          "market": "SOUTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 50
+            },
+            {
+              "date": "2024-03-06",
+              "close": 51,
+              "adjustedClose": 51
+            },
+            {
+              "date": "2024-03-07",
+              "close": 52,
+              "adjustedClose": 52
+            }
+          ],
+          "splits": [
+            {
+              "exDate": "2024-03-05",
+              "newShares": 2,
+              "oldShares": 1
+            }
+          ]
+        },
+        "BETA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-05",
+              "close": 102,
+              "adjustedClose": 102
+            },
+            {
+              "date": "2024-03-06",
+              "close": 102,
+              "adjustedClose": 102
+            },
+            {
+              "date": "2024-03-07",
+              "close": 102,
+              "adjustedClose": 102
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {},
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": 0.01,
+            "exact": "1/100"
+          },
+          {
+            "date": "2024-03-06",
+            "value": 0.009900990099009901,
+            "exact": "1/101"
+          },
+          {
+            "date": "2024-03-07",
+            "value": 0.00980392156862745,
+            "exact": "1/102"
+          }
+        ]
+      }
+    },
+    {
+      "id": "undeclared-split",
+      "shows": "The provider omits the split. The quantity is unknown from the ex-date until the next snapshot.",
+      "asOf": "2024-03-07",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            },
+            {
+              "currency": "USD",
+              "amount": "1000"
+            }
+          ]
+        },
+        {
+          "date": "2024-03-06",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "20"
+            },
+            {
+              "currency": "USD",
+              "amount": "1000"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 50
+            },
+            {
+              "date": "2024-03-05",
+              "close": 51,
+              "adjustedClose": 51
+            },
+            {
+              "date": "2024-03-06",
+              "close": 52,
+              "adjustedClose": 52
+            },
+            {
+              "date": "2024-03-07",
+              "close": 53,
+              "adjustedClose": 53
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {},
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": 0.01,
+            "exact": "1/100"
+          },
+          {
+            "date": "2024-03-06",
+            "value": null,
+            "reasons": ["unexplained_adjustment"]
+          },
+          {
+            "date": "2024-03-07",
+            "value": 0.00980392156862745,
+            "exact": "1/102"
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing-quote",
+      "shows": "ALFA has no quote on the 5th, an open day. Both intervals that touch the 5th are withheld and none spans the gap.",
+      "asOf": "2024-03-07",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            },
+            {
+              "asset": "BETA",
+              "quantity": "10"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-06",
+              "close": 104,
+              "adjustedClose": 104
+            },
+            {
+              "date": "2024-03-07",
+              "close": 105,
+              "adjustedClose": 105
+            }
+          ],
+          "splits": []
+        },
+        "BETA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-05",
+              "close": 101,
+              "adjustedClose": 101
+            },
+            {
+              "date": "2024-03-06",
+              "close": 96,
+              "adjustedClose": 96
+            },
+            {
+              "date": "2024-03-07",
+              "close": 97,
+              "adjustedClose": 97
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {},
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": null,
+            "reasons": ["missing_quote"]
+          },
+          {
+            "date": "2024-03-06",
+            "value": null,
+            "reasons": ["missing_quote"]
+          },
+          {
+            "date": "2024-03-07",
+            "value": 0.01,
+            "exact": "1/100"
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing-fx",
+      "shows": "The absent fixing on the 5th withholds both intervals that touch it.",
+      "asOf": "2024-03-07",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "EUR",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-05",
+              "close": 101,
+              "adjustedClose": 101
+            },
+            {
+              "date": "2024-03-06",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-07",
+              "close": 102,
+              "adjustedClose": 102
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {
+        "EUR/USD": [
+          {
+            "date": "2024-03-04",
+            "rate": 1.1
+          },
+          {
+            "date": "2024-03-06",
+            "rate": 1.1
+          },
+          {
+            "date": "2024-03-07",
+            "rate": 1.12
+          }
+        ]
+      },
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": null,
+            "reasons": ["missing_fx"]
+          },
+          {
+            "date": "2024-03-06",
+            "value": null,
+            "reasons": ["missing_fx"]
+          },
+          {
+            "date": "2024-03-07",
+            "value": 0.03854545454545454,
+            "exact": "53/1375"
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing-adjusted-close",
+      "shows": "A null adjusted close on the 5th leaves no total-return factor on either side. The raw close is not a substitute.",
+      "asOf": "2024-03-07",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-05",
+              "close": 101,
+              "adjustedClose": null
+            },
+            {
+              "date": "2024-03-06",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-07",
+              "close": 101,
+              "adjustedClose": 101
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {},
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": null,
+            "reasons": ["missing_adjustment"]
+          },
+          {
+            "date": "2024-03-06",
+            "value": null,
+            "reasons": ["missing_adjustment"]
+          },
+          {
+            "date": "2024-03-07",
+            "value": 0.01,
+            "exact": "1/100"
+          }
+        ]
+      }
+    },
+    {
+      "id": "stale-quote",
+      "shows": "SOUTH is closed from the 5th to the 20th. Its quote of the 4th is 14 days old on the 18th and may be carried. On the 19th it is too old.",
+      "asOf": "2024-03-19",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [
+          "2024-03-05",
+          "2024-03-06",
+          "2024-03-07",
+          "2024-03-08",
+          "2024-03-11",
+          "2024-03-12",
+          "2024-03-13",
+          "2024-03-14",
+          "2024-03-15",
+          "2024-03-18",
+          "2024-03-19",
+          "2024-03-20"
+        ],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-15",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            },
+            {
+              "asset": "BETA",
+              "quantity": "10"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "USD",
+          "market": "SOUTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            }
+          ],
+          "splits": []
+        },
+        "BETA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-15",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-18",
+              "close": 102,
+              "adjustedClose": 102
+            },
+            {
+              "date": "2024-03-19",
+              "close": 103,
+              "adjustedClose": 103
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {},
+      "expected": {
+        "baseDate": "2024-03-15",
+        "returns": [
+          {
+            "date": "2024-03-18",
+            "value": 0.01,
+            "exact": "1/100"
+          },
+          {
+            "date": "2024-03-19",
+            "value": null,
+            "reasons": ["stale_quote"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "nonpositive-start",
+      "shows": "An overdraft equal to the holding gives a starting value of zero on the 4th. The large return on the 6th is real leverage and is not clipped. The empty snapshot on the 6th starts the 7th from zero.",
+      "asOf": "2024-03-07",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            },
+            {
+              "currency": "USD",
+              "amount": "-1000"
+            }
+          ]
+        },
+        {
+          "date": "2024-03-06",
+          "holdings": []
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-05",
+              "close": 110,
+              "adjustedClose": 110
+            },
+            {
+              "date": "2024-03-06",
+              "close": 121,
+              "adjustedClose": 121
+            },
+            {
+              "date": "2024-03-07",
+              "close": 121,
+              "adjustedClose": 121
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {},
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": null,
+            "reasons": ["nonpositive_start_value"]
+          },
+          {
+            "date": "2024-03-06",
+            "value": 1.1,
+            "exact": "11/10"
+          },
+          {
+            "date": "2024-03-07",
+            "value": null,
+            "reasons": ["nonpositive_start_value"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "inverse-pair",
+      "shows": "The plan has only USD/EUR, so each rate is its reciprocal, 1.25 and then 1.28.",
+      "asOf": "2024-03-05",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": [],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "currency": "EUR",
+              "amount": "500"
+            }
+          ]
+        }
+      ],
+      "securities": {},
+      "fx": {
+        "USD/EUR": [
+          {
+            "date": "2024-03-04",
+            "rate": 0.8
+          },
+          {
+            "date": "2024-03-05",
+            "rate": 0.78125
+          }
+        ]
+      },
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": 0.024,
+            "exact": "3/125"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ignored-rows",
+      "shows": "The quote on the 5th falls on a declared closure and the rows of the 7th are after the cutoff. Neither is used.",
+      "asOf": "2024-03-06",
+      "baseCurrency": "USD",
+      "closedDates": {
+        "NORTH": [],
+        "SOUTH": ["2024-03-05"],
+        "FX": []
+      },
+      "snapshots": [
+        {
+          "date": "2024-03-04",
+          "holdings": [
+            {
+              "asset": "ALFA",
+              "quantity": "10"
+            },
+            {
+              "asset": "BETA",
+              "quantity": "10"
+            }
+          ]
+        }
+      ],
+      "securities": {
+        "ALFA": {
+          "currency": "USD",
+          "market": "SOUTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-05",
+              "close": 500,
+              "adjustedClose": 500
+            },
+            {
+              "date": "2024-03-06",
+              "close": 102,
+              "adjustedClose": 102
+            },
+            {
+              "date": "2024-03-07",
+              "close": 900,
+              "adjustedClose": 900
+            }
+          ],
+          "splits": []
+        },
+        "BETA": {
+          "currency": "USD",
+          "market": "NORTH",
+          "quotes": [
+            {
+              "date": "2024-03-04",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-05",
+              "close": 102,
+              "adjustedClose": 102
+            },
+            {
+              "date": "2024-03-06",
+              "close": 100,
+              "adjustedClose": 100
+            },
+            {
+              "date": "2024-03-07",
+              "close": 1,
+              "adjustedClose": 1
+            }
+          ],
+          "splits": []
+        }
+      },
+      "fx": {},
+      "expected": {
+        "baseDate": "2024-03-04",
+        "returns": [
+          {
+            "date": "2024-03-05",
+            "value": 0.01,
+            "exact": "1/100"
+          },
+          {
+            "date": "2024-03-06",
+            "value": 0,
+            "exact": "0"
+          }
+        ]
+      }
+    }
+  ]
+}
