@@ -181,6 +181,17 @@ const tailLib = await read<{
     { thresholds: Returns; kupiec: Kupiec }
   >)[];
 }>("tail-lib.json");
+const oracles = await read<{
+  historical: { id: string; model: Model; returns: Returns; thresholds: Returns; kupiec: Kupiec }[];
+  gaussianEwma: {
+    id: string;
+    model: Model;
+    returns: Returns;
+    thresholds: Returns;
+    kupiec: Kupiec;
+  }[];
+  kupiec: (Kupiec & { id: string; confidence: number })[];
+}>("oracles.json");
 
 const near = (got: number | null, want: number | null, tolerance: number) => {
   if (got === null || want === null) return expect(got).toBe(want);
@@ -273,6 +284,71 @@ test.each([0, 1])("tail-lib series %i", (index) => {
   }
 });
 
+const expectKupiecStrict = (got: Kupiec, want: Kupiec) => {
+  expect(got.comparisons).toBe(want.comparisons);
+  expect(got.exceptions).toBe(want.exceptions);
+  expect(got.diagnostic).toBe(want.diagnostic);
+  near(got.expectedRate, want.expectedRate, 1e-15);
+  near(got.observedRate, want.observedRate, 1e-15);
+  if (want.likelihoodRatio === null) expect(got.likelihoodRatio).toBeNull();
+  else
+    near(
+      got.likelihoodRatio,
+      want.likelihoodRatio,
+      1e-12 * Math.max(1, Math.abs(want.likelihoodRatio)),
+    );
+  if (want.pValue === null) expect(got.pValue).toBeNull();
+  else {
+    const tol =
+      want.pValue === 0
+        ? 0
+        : Math.max(1e-12 * Math.abs(want.pValue), want.pValue > 1e-3 ? 1e-13 : 0);
+    near(got.pValue, want.pValue, tol);
+  }
+};
+
+test.each(oracles.historical)(
+  "oracle historical: $id",
+  ({ model, returns, thresholds, kupiec }) => {
+    const days = consecutive(returns.length);
+    const got = forecast(model, days, returns);
+    expectThresholds(got, thresholds);
+    expectKupiecStrict(
+      backtest(model.confidence, days, returns, got.thresholds, got.reasons),
+      kupiec,
+    );
+  },
+);
+
+test.each(oracles.gaussianEwma)(
+  "oracle gaussian EWMA (arch): $id",
+  ({ model, returns, thresholds, kupiec }) => {
+    const days = consecutive(returns.length);
+    const got = forecast(model, days, returns);
+    expectThresholds(got, thresholds);
+    expectKupiecStrict(
+      backtest(model.confidence, days, returns, got.thresholds, got.reasons),
+      kupiec,
+    );
+  },
+);
+
+test.each(oracles.kupiec.filter((c) => c.comparisons <= 10_000))("oracle Kupiec: $id", (want) => {
+  const returns = [
+    0,
+    ...Array.from({ length: want.comparisons }, (_, i) => -(i < want.exceptions)),
+  ];
+  const n = returns.length;
+  const got = backtest(
+    want.confidence,
+    consecutive(n),
+    returns,
+    new Float64Array(n).fill(-0.5),
+    new Uint8Array(n),
+  );
+  expectKupiecStrict(got, want);
+});
+
 test("bad input returns a code instead of trapping", () => {
   const model = { type: "historical", confidence: 0.99, window: 2 } as const;
   const [days, returns] = [consecutive(2), [0.01, 0.02]];
@@ -280,6 +356,13 @@ test("bad input returns a code instead of trapping", () => {
   expect(forecast({ ...model, window: 0 }, days, returns).status).toBe(4);
   expect(forecast(model, [2, 1], returns).status).toBe(8);
   expect(forecast(model, days, [0.01, Infinity]).status).toBe(9);
+  expect(
+    forecast(
+      { type: "gaussian_ewma", confidence: 0.99, mean: 0, decay: 0.94, backcast: 1 },
+      [19_000],
+      [1e200],
+    ).status,
+  ).toBe(11);
   expect(forecast(model, [1], returns).status).toBe(1);
   // The instance still works afterwards, and an empty series is not an error.
   expect(forecast(model, days, returns).status).toBe(0);

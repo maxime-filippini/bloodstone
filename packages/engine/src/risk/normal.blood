@@ -5,13 +5,26 @@ priv const SQRT_PI: f64 = 1.7724538509055160
 
 /// The standard normal quantile for a probability strictly between 0 and 1.
 ///
-/// Solves `ln erfc(y) = ln 2p` by Newton's method, where the quantile is `-y * sqrt(2)`.
-/// The left side is concave and decreasing, so the first step from 0 lands at or beyond the root
-/// and every later one moves back towards it.
+/// Near 0.5, solves `erf(y) = 1 - 2p` directly so `1 - erf(y)` never cancels.
+/// In the tail (`p <= 0.25`), solves `ln erfc(y) = ln 2p` by Newton's method from `sqrt(-ln 2p)`:
+/// since `erfc(y) <= exp(-y^2)`, the starting point is at or above the root, avoiding underflow
+/// down to `p ~ 1e-307` while concavity keeps every step monotone toward the root.
 priv fn normal_quantile(probability: f64) -> f64 {
     if probability > 0.5 { return -normal_quantile(1.0 - probability) }
+    if probability == 0.5 { return 0.0 }
+    if probability > 0.25 {
+        let t = 1.0 - 2.0 * probability
+        let y = t * SQRT_PI / 2.0
+        for _ in 0..20 {
+            let slope = 2.0 / SQRT_PI * std.f64.exp(-y * y)
+            let step = (std.f64.erf(y) - t) / slope
+            y -= step
+            if std.f64.abs(step) <= 1e-16 * std.f64.abs(y) { break }
+        }
+        return -y * SQRT_2
+    }
     let target = 2.0 * probability
-    let y = -std.f64.ln(target) * SQRT_PI / 2.0
+    let y = std.f64.sqrt(-std.f64.ln(target))
     for _ in 0..100 {
         let tail = std.f64.erfc(y)
         let slope = 2.0 / SQRT_PI * std.f64.exp(-y * y)

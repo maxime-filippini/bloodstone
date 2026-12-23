@@ -321,10 +321,147 @@ test "a backtest refuses forecasts from other dates and thresholds that are not 
         .Ok(_) => assert false
         .Err(e) => assert e == .MisalignedForecast { at: 2 }
     }
+    let bad_target = model.forecasts(returns)?
+    bad_target[0] = Forecast { target: .Some(returns[2].date), ..bad_target[0] }
+    match (try backtest(returns, bad_target, 0.99, 250)) {
+        .Ok(_) => assert false
+        .Err(e) => assert e == .MisalignedForecast { at: 0 }
+    }
+    let trailing_target = model.forecasts(returns)?
+    trailing_target[2] = Forecast { target: .Some(returns[2].date), ..trailing_target[2] }
+    match (try backtest(returns, trailing_target, 0.99, 250)) {
+        .Ok(_) => assert false
+        .Err(e) => assert e == .MisalignedForecast { at: 2 }
+    }
     let unbounded = model.forecasts(returns)?
     unbounded[1] = Forecast { threshold: .Value(std.f64.NAN), ..unbounded[1] }
     match (try backtest(returns, unbounded, 0.99, 250)) {
         .Ok(_) => assert false
         .Err(e) => assert e == .NonFiniteThreshold { at: 1 }
+    }
+}
+
+test "Gaussian EWMA refuses returns whose squared variance overflows to a non-finite threshold" {
+    let model = Model.GaussianEwma { confidence: 0.99, mean: 0.0, decay: 0.94, backcast: 1 }
+    assert refusal(model, valued([1e200])) == .Some(.NonFiniteThreshold { at: 0 })
+    let half = Model.GaussianEwma { confidence: 0.5, mean: 0.0, decay: 0.94, backcast: 1 }
+    assert refusal(half, valued([1e200])) == .Some(.NonFiniteThreshold { at: 0 })
+}
+
+test "whole quantile positions snap without snapping genuinely fractional positions" {
+    // (21 - 1) * (1 - 0.95) is 1.0000000000000009 in binary; must snap to sorted[1].
+    let m95 = Model.Historical { confidence: 0.95, window: 21, interpolation: .Linear }
+    let xs: Vec<f64> = []
+    for i in 0..21 { xs.push(i.to_f64() * 0.01) }
+    xs.push(0.01)
+    let f95 = m95.forecasts(valued(xs))?
+    assert f95[20].threshold is .Value(v) && v == 0.01
+    let bt = backtest(valued(xs), f95, 0.95, 250)?
+    assert bt.kupiec.comparisons == 1 && bt.kupiec.exceptions == 0
+
+    // (10 - 1) * 1e-10 = 9e-10 is genuinely fractional and must interpolate, not snap to 0.
+    let m_tail = Model.Historical { confidence: 1.0 - 1e-10, window: 10, interpolation: .Linear }
+    let ys: Vec<f64> = []
+    for i in 0..10 { ys.push(i.to_f64()) }
+    let f_tail = m_tail.forecasts(valued(ys))?
+    assert f_tail[9].threshold is .Value(w) && close_to(w, 9e-10, 1e-15)
+}
+
+priv fn assert_kupiec_strict(got: Kupiec, want: std.json.Cursor) needs { std.test.Asserts } fails { std.json.Bad } {
+    assert got.comparisons == want.field("comparisons")?.as_u64()?
+    assert got.exceptions == want.field("exceptions")?.as_u64()?
+    assert close_to(got.expected_rate, want.field("expectedRate")?.as_f64()?, 1e-15)
+    assert matches_optional(got.observed_rate, want.opt_f64("observedRate")?, 1e-15)
+    let want_lr = want.opt_f64("likelihoodRatio")?
+    match (got.likelihood_ratio, want_lr) {
+        (.Some(g), .Some(w)) => assert close_to(g, w, 1e-12 * std.f64.max(1.0, std.f64.abs(w)))
+        (.None, .None) => {}
+        _ => assert false
+    }
+    let want_p = want.opt_f64("pValue")?
+    match (got.p_value, want_p) {
+        (.Some(g), .Some(w)) => {
+            let tol = if w == 0.0 { 0.0 } else { std.f64.max(1e-12 * std.f64.abs(w), 1e-13 * (if w > 1e-3 { 1.0 } else { 0.0 })) }
+            assert close_to(g, w, tol)
+        }
+        (.None, .None) => {}
+        _ => assert false
+    }
+    assert got.diagnostic == parse_diagnostic(want)?
+}
+
+test "normal quantiles match scipy.stats.norm.ppf across the full (0, 1) domain" {
+    provide { std.sys.Host } {
+        let text = read_fixture("oracles.json")?
+        let quantiles = std.json.Cursor.new(text).field("normalQuantiles")?
+        let seen: u64 = 0
+        while quantiles.next_elem()? is .Some(q) {
+            let p = q.field("probability")?.as_f64()?
+            let want = q.field("value")?.as_f64()?
+            let got = normal_quantile(p)
+            if want == 0.0 {
+                assert got == 0.0
+            } else {
+                assert close_to(got, want, 1e-13 * std.f64.abs(want))
+            }
+            seen += 1
+        }
+        assert seen == 36
+    }
+}
+
+test "historical VaR matches numpy.quantile(method=linear) and scipy Kupiec oracles" {
+    provide { std.sys.Host } {
+        let text = read_fixture("oracles.json")?
+        let cases = std.json.Cursor.new(text).field("historical")?
+        let seen: u64 = 0
+        while cases.next_elem()? is .Some(c) {
+            let model = parse_model(c.field("model")?)?
+            let returns = dated(parse_numbers(c.field("returns")?)?)
+            let thresholds = parse_numbers(c.field("thresholds")?)?
+            let forecasts = model.forecasts(returns)?
+            assert forecasts.len() == thresholds.len()
+            for i in 0..forecasts.len() { assert matches_threshold(forecasts[i].threshold, thresholds[i]) }
+            let bt = backtest(returns, forecasts, model.confidence(), 250)?
+            assert_kupiec_strict(bt.kupiec, c.field("kupiec")?)?
+            seen += 1
+        }
+        assert seen == 7
+    }
+}
+
+test "Gaussian EWMA matches arch.univariate.EWMAVariance and scipy oracles" {
+    provide { std.sys.Host } {
+        let text = read_fixture("oracles.json")?
+        let cases = std.json.Cursor.new(text).field("gaussianEwma")?
+        let seen: u64 = 0
+        while cases.next_elem()? is .Some(c) {
+            let model = parse_model(c.field("model")?)?
+            let returns = dated(parse_numbers(c.field("returns")?)?)
+            let thresholds = parse_numbers(c.field("thresholds")?)?
+            let forecasts = model.forecasts(returns)?
+            assert forecasts.len() == thresholds.len()
+            for i in 0..forecasts.len() { assert matches_threshold(forecasts[i].threshold, thresholds[i]) }
+            let bt = backtest(returns, forecasts, model.confidence(), 250)?
+            assert_kupiec_strict(bt.kupiec, c.field("kupiec")?)?
+            seen += 1
+        }
+        assert seen == 7
+    }
+}
+
+test "Kupiec POF matches scipy.special.rel_entr and scipy.stats.chi2.sf across edge cases" {
+    provide { std.sys.Host } {
+        let text = read_fixture("oracles.json")?
+        let cases = std.json.Cursor.new(text).field("kupiec")?
+        let seen: u64 = 0
+        while cases.next_elem()? is .Some(c) {
+            let got = kupiec(
+                c.field("comparisons")?.as_u64()?, c.field("exceptions")?.as_u64()?
+                c.field("confidence")?.as_f64()?, 250)
+            assert_kupiec_strict(got, c)?
+            seen += 1
+        }
+        assert seen == 25
     }
 }

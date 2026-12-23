@@ -63,7 +63,7 @@ pub fn Model.forecasts(m: Model, returns: [DatedReturn]) -> Vec<Forecast> fails 
         .Historical { confidence, window, interpolation } =>
             historical(returns, confidence, window, interpolation)
         .GaussianEwma { confidence, mean, decay, backcast } =>
-            gaussian_ewma(returns, confidence, mean, decay, backcast)
+            gaussian_ewma(returns, confidence, mean, decay, backcast)?
     }
     let forecasts: Vec<Forecast> = Vec.with_capacity(returns.len())
     for i in 0..returns.len() {
@@ -137,29 +137,31 @@ priv fn historical(returns: [DatedReturn], confidence: f64, window: u64, interpo
     thresholds
 }
 
-/// How far a position may be from a whole number and still be that number. `1 - confidence` is
-/// inexact in binary, and a whole position must return the observation itself.
-priv const POSITION_ROUNDING: f64 = 1e-9
+/// Relative tolerance for snapping a quantile position to a whole number. `1 - confidence` is
+/// inexact in binary, and a whole position must return the observation itself without snapping
+/// genuinely fractional positions.
+priv const POSITION_ROUNDING: f64 = 1e-12
 
 /// The quantile of nonempty ascending values at position `(n - 1) * probability`.
 priv fn linear_quantile(sorted: [f64], probability: f64) -> f64 {
     let exact = (sorted.len() - 1).to_f64() * probability
     let nearest = std.f64.round(exact)
-    let position = if std.f64.abs(exact - nearest) < POSITION_ROUNDING { nearest } else { exact }
+    let tolerance = POSITION_ROUNDING * std.f64.max(1.0, exact)
+    let position = if std.f64.abs(exact - nearest) <= tolerance { nearest } else { exact }
     let below = std.f64.floor(position)
     let i = below.to_u64()
     if position == below { return sorted[i] }
     sorted[i] + (position - below) * (sorted[i + 1] - sorted[i])
 }
 
-priv fn gaussian_ewma(returns: [DatedReturn], confidence: f64, mean: f64, decay: f64, backcast: u64) -> Vec<Threshold> {
+priv fn gaussian_ewma(returns: [DatedReturn], confidence: f64, mean: f64, decay: f64, backcast: u64) -> Vec<Threshold> fails { Error } {
     let thresholds: Vec<Threshold> = Vec.with_capacity(returns.len())
-    let quantile = normal_quantile(1.0 - confidence)
+    let quantile = if confidence >= 0.5 { normal_quantile(1.0 - confidence) } else { -normal_quantile(confidence) }
     let count: u64 = 0
     let sum_of_squares: f64 = 0.0
     let variance: f64 = 0.0
-    for r in returns {
-        if r.value is .Some(x) {
+    for i in 0..returns.len() {
+        if returns[i].value is .Some(x) {
             count += 1
             if count <= backcast {
                 sum_of_squares += x * x
@@ -168,11 +170,15 @@ priv fn gaussian_ewma(returns: [DatedReturn], confidence: f64, mean: f64, decay:
                 variance = decay * variance + (1.0 - decay) * (x * x)
             }
         }
-        thresholds.push(
+        let threshold: Threshold =
             if count < backcast { .Missing(.InsufficientHistory) }
             else if variance == 0.0 { .Missing(.ZeroVolatility) }
-            else { .Value(mean + std.f64.sqrt(variance) * quantile) }
-        )
+            else {
+                let value = mean + std.f64.sqrt(variance) * quantile
+                if !std.f64.is_finite(value) { fail Error.NonFiniteThreshold { at: i } }
+                .Value(value)
+            }
+        thresholds.push(threshold)
     }
     thresholds
 }

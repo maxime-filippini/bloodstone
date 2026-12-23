@@ -92,6 +92,16 @@ priv fn check_forecasts(returns: [DatedReturn], forecasts: [Forecast]) fails { E
             || std.time.days_from_civil(returns[i].date) != std.time.days_from_civil(forecasts[i].origin) {
             fail Error.MisalignedForecast { at: i }
         }
+    }
+    for i in 0..returns.len() {
+        let target_matches =
+            if i + 1 < returns.len() {
+                forecasts[i].target is .Some(t)
+                    && std.time.days_from_civil(t) == std.time.days_from_civil(returns[i + 1].date)
+            } else {
+                forecasts[i].target.is_none()
+            }
+        if !target_matches { fail Error.MisalignedForecast { at: i } }
         if forecasts[i].threshold is .Value(x) && !std.f64.is_finite(x) { fail Error.NonFiniteThreshold { at: i } }
     }
 }
@@ -119,10 +129,20 @@ priv fn kupiec(comparisons: u64, exceptions: u64, confidence: f64, small_sample_
     }
     let n = comparisons.to_f64()
     let hits = exceptions.to_f64()
-    let misses = (comparisons - exceptions).to_f64()
-    // The same terms as the usual difference of two log-likelihoods, paired so that they cancel
-    // before they are added up.
-    let ratio = 2.0 * (log_ratio(hits, n * expected_rate) + log_ratio(misses, n * confidence))
+    let ratio =
+        if exceptions == 0 {
+            -2.0 * n * (if confidence >= 0.5 { std.f64.log1p(-expected_rate) } else { std.f64.ln(confidence) })
+        } else if exceptions == comparisons {
+            -2.0 * n * (if confidence >= 0.5 { std.f64.ln(expected_rate) } else { std.f64.log1p(-confidence) })
+        } else if confidence >= 0.5 {
+            // Each KL term `(p + d) * ln(1 + d/p) - d` is nonnegative, so linear terms cancel
+            // identically before summing and exact-rate cases never drift by O(n * eps).
+            let delta = hits / n - expected_rate
+            2.0 * n * (kl_term(expected_rate, delta) + kl_term(confidence, -delta))
+        } else {
+            let delta_q = (comparisons - exceptions).to_f64() / n - confidence
+            2.0 * n * (kl_term(expected_rate, -delta_q) + kl_term(confidence, delta_q))
+        }
     let likelihood_ratio = std.f64.max(ratio, 0.0)
     Kupiec {
         comparisons, exceptions, expected_rate
@@ -134,7 +154,11 @@ priv fn kupiec(comparisons: u64, exceptions: u64, confidence: f64, small_sample_
     }
 }
 
-/// `observed * ln(observed / expected)`, taking `0 * ln 0` as 0.
-priv fn log_ratio(observed: f64, expected: f64) -> f64 {
-    if observed == 0.0 { 0.0 } else { observed * std.f64.ln(observed / expected) }
+/// `(prob + delta) * ln((prob + delta) / prob) - delta`, strictly nonnegative.
+priv fn kl_term(prob: f64, delta: f64) -> f64 {
+    let u = delta / prob
+    if std.f64.abs(u) < 1e-4 {
+        return prob * u * u * (0.5 - u * (1.0 / 6.0 - u * (1.0 / 12.0 - u * (1.0 / 20.0 - u * (1.0 / 30.0 - u / 42.0)))))
+    }
+    (prob + delta) * std.f64.log1p(u) - delta
 }
