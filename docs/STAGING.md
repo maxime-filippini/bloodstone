@@ -2,7 +2,7 @@
 
 Staging is one isolated copy of the service's infrastructure. It holds synthetic data only. The stack in [`infra/alchemy.run.ts`](../infra/alchemy.run.ts) refuses to deploy any stage except `staging`, so a production deployment needs a deliberate change.
 
-The Worker does not run the Blood engine yet. It serves a health check and a **probe**, a Workflow that writes, reads and deletes one synthetic object and queries the database.
+The Worker does not run the Blood engine yet. It serves a health check and a **probe**, a temporary Workflow in [`packages/workflows`](../packages/workflows/src/probe.ts). The probe is a smoke test for Workflows and the resources they bind to. It writes, reads and deletes one synthetic object and queries the database. Remove it, with its routes, once a real Workflow uses the same bindings.
 
 ## What gets deployed
 

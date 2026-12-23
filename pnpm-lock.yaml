@@ -252,6 +252,9 @@ importers:
       '@bloodstone/engine':
         specifier: workspace:*
         version: link:../packages/engine
+      '@bloodstone/workflows':
+        specifier: workspace:*
+        version: link:../packages/workflows
       '@effect/platform-node':
         specifier: 'catalog:'
         version: 4.2.1(effect@4.2.1)(redis@6.4.0)
@@ -289,6 +292,25 @@ importers:
       vite-plus:
         specifier: 'catalog:'
         version: 1.11.1(@types/node@24.19.5)(@vitest/ui@5.1.2)(yaml@2.9.1)
+
+  packages/workflows:
+    dependencies:
+      '@alchemy.run/cloudflare':
+        specifier: 'catalog:'
+        version: 2.0.0-beta.88(@cloudflare/workers-types@5.20261117.1)(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@types/node@24.19.5)(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@24.19.5)(yaml@2.9.1))(alchemy@2.0.0-beta.88(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@24.19.5)(yaml@2.9.1))(effect@4.2.1)(ws@8.23.4))(effect@4.2.1)
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+      alchemy:
+        specifier: 'catalog:'
+        version: 2.0.0-beta.88(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@24.19.5)(yaml@2.9.1))(effect@4.2.1)(ws@8.23.4)
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 'catalog:'
+        version: 5.20261117.1
 
 packages:
 

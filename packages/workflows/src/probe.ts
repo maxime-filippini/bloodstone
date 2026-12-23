@@ -2,7 +2,16 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import { Effect, Layer } from "effect";
 import { Artifacts, Database } from "./resources.ts";
 
-/** Runs one durable round trip through the bucket and the database, on synthetic text. */
+/**
+ * A smoke test for Workflows and the resources they bind to.
+ *
+ * Deploying proves only that the resources exist. One run of this proves that a Workflow starts,
+ * completes its steps and reaches both bindings: it writes a synthetic object to the bucket, reads
+ * it back, queries the database and deletes the object. It returns whether each came back intact.
+ *
+ * Temporary. Delete it, with its `/probes` routes, once a real Workflow uses the same bindings.
+ * Nothing should depend on it, and it must never handle real data.
+ */
 export default class Probe extends Cloudflare.Workflow<Probe>()(
   "Probe",
   Effect.gen(function* () {

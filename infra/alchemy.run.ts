@@ -1,7 +1,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
+import { Artifacts, Database } from "@bloodstone/workflows/resources";
 import * as Alchemy from "alchemy";
 import { Effect } from "effect";
-import { Artifacts, Database } from "./src/resources.ts";
 import { checkedStage } from "./src/stage.ts";
 import Service from "./src/worker.ts";
 
