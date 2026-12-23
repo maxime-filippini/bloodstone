@@ -1,6 +1,6 @@
 Package {
-    name: "replay"
+    name: "cli"
     src: "src"
-    entry: "replay.main"
+    entry: "cli.main"
     deps: [Dep { name: "engine" }]
 }
