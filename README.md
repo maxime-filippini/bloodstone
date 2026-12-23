@@ -40,6 +40,10 @@ pnpm run ready
 
 Package scripts call `scripts/blood.sh` instead of `blood`. The wrapper stops if Clang or `wasm-ld` is not the pinned release. If yours are not on `PATH`, set `BLOOD_CC` and `BLOOD_WASM_LD`. TypeScript dependency versions live in the catalog in `pnpm-workspace.yaml`.
 
+### Naming commits
+
+Commits and pull request titles use [Conventional Commits](https://www.conventionalcommits.org) names, such as `fix(engine): reject unordered dates`. CI checks both on every pull request and ignores merge commits. `scripts/commit-names.sh` lists the accepted types.
+
 ### Adding a package
 
 - For Blood, add the directory to `workspace.blood`. Give its `package.blood` a `src: "src"` line, because Blood refuses to load a directory containing pnpm's `node_modules` links.
