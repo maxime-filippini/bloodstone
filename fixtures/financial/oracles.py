@@ -358,6 +358,25 @@ def build_oracles() -> dict[str, Any]:
     }
 
 
+# The last digits depend on the machine. Observed differences reach 6.2e-15, in a p-value. The
+# tightest relative tolerance in the engine's tests is 1e-13, so this stays below it.
+RELATIVE_TOLERANCE = 5e-14
+
+
+def differences(actual: Any, expected: Any, path: str = "") -> list[str]:
+    """Where two documents differ. Only floats get a tolerance, and an expected zero is exact."""
+    if isinstance(actual, dict) and isinstance(expected, dict) and actual.keys() == expected.keys():
+        return [d for k in expected for d in differences(actual[k], expected[k], f"{path}/{k}")]
+    if isinstance(actual, list) and isinstance(expected, list) and len(actual) == len(expected):
+        pairs = enumerate(zip(actual, expected))
+        return [d for i, (a, e) in pairs for d in differences(a, e, f"{path}/{i}")]
+    if isinstance(actual, float) and isinstance(expected, float):
+        same = math.isclose(actual, expected, rel_tol=RELATIVE_TOLERANCE)
+    else:
+        same = actual == expected
+    return [] if same else [path]
+
+
 def main() -> None:
     expected = build_oracles()
     rendered = json.dumps(expected, indent=2) + "\n"
@@ -368,8 +387,11 @@ def main() -> None:
     if not ORACLE_PATH.exists():
         sys.exit(f"{ORACLE_PATH} does not exist; run with --write to create it.")
     actual = json.loads(ORACLE_PATH.read_text(encoding="utf-8"))
-    if actual != expected:
-        sys.exit(f"{ORACLE_PATH} is out of date with Python oracles; run with --write.")
+    if different := differences(actual, expected):
+        sys.exit(
+            f"{ORACLE_PATH} is out of date with Python oracles at {different[0]} "
+            f"({len(different)} in all); run with --write."
+        )
     print(
         f"Verified {len(expected['normalQuantiles'])} normal quantiles, "
         f"{len(expected['historical'])} historical VaR, "

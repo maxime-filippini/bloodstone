@@ -25,6 +25,8 @@ uv run fixtures/financial/oracles.py
 uv run fixtures/financial/oracles.py --write
 ```
 
+The check allows a relative difference of 5e-14, because the last digits depend on the machine. Counts, nulls and zeros must match exactly.
+
 ## Reading the files
 
 - Every case has an `id` and a `shows` line that says what it demonstrates.
