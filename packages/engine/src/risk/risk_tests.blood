@@ -10,36 +10,48 @@ priv fn close_to(got: f64, want: f64, tolerance: f64) -> bool { std.f64.abs(got 
 
 /// Relative 1e-10, and exact for an expected zero.
 priv fn matches_quantile(got: Quantile, want: Option<f64>) -> bool {
-    match got {
-        .Value(x) => want is .Some(w) && close_to(x, w, 1e-10 * std.f64.abs(w))
-        .Missing(_) => want.is_none()
+    match (got, want) {
+        (.Value(x), .Some(w)) => close_to(x, w, 1e-10 * std.f64.abs(w))
+        (.Missing(_), .None) => true
+        _ => false
     }
 }
 
 priv fn matches_optional(got: Option<f64>, want: Option<f64>, tolerance: f64) -> bool {
-    match got {
-        .Some(x) => want is .Some(w) && close_to(x, w, tolerance)
-        .None => want.is_none()
+    match (got, want) {
+        (.Some(x), .Some(w)) => close_to(x, w, tolerance)
+        (.None, .None) => true
+        _ => false
     }
+}
+
+/// The failure for a name in a fixture that these tests do not know.
+priv fn unknown(field: str, expected: str) -> std.json.Bad {
+    std.json.Bad { at: 0, field: .Some(field.clone()), expected: expected.clone(), found: .Str }
 }
 
 priv fn parse_model(m: std.json.Cursor) -> Model fails { std.json.Bad } {
     let confidence = m.field("confidence")?.as_f64()?
-    if m.field("type")?.as_str()? == "historical" {
-        return .Historical { confidence, window: m.field("window")?.as_u64()?, interpolation: .Linear }
-    }
-    .GaussianEwma {
-        confidence
-        mean: m.field("mean")?.as_f64()?
-        decay: m.field("decay")?.as_f64()?
-        backcast: m.field("backcast")?.as_u64()?
+    match m.field("type")?.as_str()? {
+        "historical" =>
+            .Historical { confidence, window: m.field("window")?.as_u64()?, interpolation: .Linear }
+        "gaussian_ewma" => .GaussianEwma {
+            confidence
+            mean: m.field("mean")?.as_f64()?
+            decay: m.field("decay")?.as_f64()?
+            backcast: m.field("backcast")?.as_u64()?
+        }
+        _ => fail unknown("type", "a model type")
     }
 }
 
 priv fn policy_model(id: str) -> Model needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let text = read_fixture("policy.json")?
     let models = std.json.Cursor.new(text).field("models")?
-    parse_model(models.index(if id == "historical" { 0 } else { 1 })?)?
+    while models.next_elem()? is .Some(m) {
+        if m.field("id")?.as_str()? == id { return parse_model(m)? }
+    }
+    fail unknown("id", "a policy model")
 }
 
 priv fn parse_numbers(move c: std.json.Cursor) -> Vec<Option<f64>> fails { std.json.Bad } {
@@ -71,7 +83,9 @@ priv fn same_date(got: Option<std.time.Date>, want: str) -> bool {
 
 priv fn parse_diagnostic(c: std.json.Cursor) -> Option<Diagnostic> fails { std.json.Bad } {
     match c.opt_str("diagnostic")? {
-        .Some(name) => if name == "no_comparisons" { .Some(.NoComparisons) } else { .Some(.SmallSample) }
+        .Some("no_comparisons") => .Some(.NoComparisons)
+        .Some("small_sample") => .Some(.SmallSample)
+        .Some(_) => fail unknown("diagnostic", "a diagnostic")
         .None => .None
     }
 }
@@ -99,9 +113,10 @@ priv fn assert_kupiec(got: Kupiec, want: std.json.Cursor) needs { std.test.Asser
 
 priv fn assert_same_forecasts(got: [Forecast], want: [Forecast]) needs { std.test.Asserts } {
     for i in 0..got.len() {
-        assert match got[i].quantile {
-            .Value(x) => want[i].quantile is .Value(y) && std.f64.to_bits(x) == std.f64.to_bits(y)
-            .Missing(r) => want[i].quantile is .Missing(q) && r == q
+        assert match (got[i].quantile, want[i].quantile) {
+            (.Value(x), .Value(y)) => std.f64.to_bits(x) == std.f64.to_bits(y)
+            (.Missing(r), .Missing(q)) => r == q
+            _ => false
         }
     }
 }
