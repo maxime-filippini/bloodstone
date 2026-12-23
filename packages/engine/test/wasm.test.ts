@@ -1,0 +1,21 @@
+import { readFile } from "node:fs/promises";
+import { expect, test } from "vite-plus/test";
+
+const bytes = await readFile(new URL(import.meta.resolve("@bloodstone/engine/engine.wasm")));
+const engine = await WebAssembly.compile(bytes);
+
+test("the module needs nothing from its host", () => {
+  expect(WebAssembly.Module.imports(engine)).toEqual([]);
+});
+
+test("the module exports its memory, the Blood runtime and the engine functions", () => {
+  const exports = WebAssembly.Module.exports(engine).map(({ name }) => name);
+  expect(exports.sort()).toEqual([
+    "__blood_last_trap_ptr",
+    "__wasm_call_ctors",
+    "blood_alloc",
+    "blood_free",
+    "is_calendar_date",
+    "memory",
+  ]);
+});
