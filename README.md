@@ -36,7 +36,7 @@ pnpm run ready
 
 - `pnpm run check` checks formatting, lint and types in TypeScript, then type-checks and lints Blood. `pnpm run fix` applies the TypeScript fixes. Blood 0.0.19 has no formatter.
 - `pnpm run build` compiles the engine to `packages/engine/dist/engine.wasm`, then builds the native CLI to `apps/cli/dist/bloodstone` and packages the Worker around that module.
-- `pnpm run test` recomputes the financial fixtures and runs the Blood unit tests, then checks the build. The Wasm module must import nothing from its host and agree with the native CLI. It needs a build first.
+- `pnpm run test` recomputes the financial fixtures and runs the Blood unit tests, then checks the build. The Wasm module must import nothing from its host and agree with the native CLI. The risk models must match the same fixtures natively and in Wasm. It needs a build first.
 
 Package scripts call `scripts/blood.sh` instead of `blood`. The wrapper stops if Clang or `wasm-ld` is not the pinned release. If yours are not on `PATH`, set `BLOOD_CC` and `BLOOD_WASM_LD`. TypeScript dependency versions live in the catalog in `pnpm-workspace.yaml`.
 

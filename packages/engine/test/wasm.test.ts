@@ -13,8 +13,11 @@ test("the module exports its memory, the Blood runtime and the engine functions"
   expect(exports.sort()).toEqual([
     "__blood_last_trap_ptr",
     "__wasm_call_ctors",
+    "backtest_kupiec",
     "blood_alloc",
     "blood_free",
+    "forecast_gaussian_ewma",
+    "forecast_historical",
     "is_calendar_date",
     "memory",
   ]);

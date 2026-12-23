@@ -1,0 +1,178 @@
+namespace engine.risk
+
+/// A portfolio return for the interval ending on `date`. `.None` when valuation withheld it.
+@derive(Copy)
+pub struct DatedReturn {
+    pub date: std.time.Date
+    pub value: Option<f64>
+}
+
+/// How a quantile between two observed returns is read.
+@derive(Copy, Eq)
+pub enum Interpolation { Linear }
+
+/// A value-at-risk model with every setting it depends on. The plan supplies them all.
+@derive(Copy)
+pub enum Model {
+    /// The lower quantile of the last `window` valid returns.
+    Historical { confidence: f64, window: u64, interpolation: Interpolation }
+    /// A normal quantile around `mean`, scaled by an exponentially weighted variance that starts
+    /// as the mean square of the first `backcast` valid returns.
+    GaussianEwma { confidence: f64, mean: f64, decay: f64, backcast: u64 }
+}
+
+/// Why an origin has no threshold.
+@derive(Copy, Eq)
+pub enum MissingThreshold { InsufficientHistory, ZeroVolatility }
+
+/// A signed return: a loss is negative.
+@derive(Copy)
+pub enum Threshold {
+    Value(f64)
+    Missing(MissingThreshold)
+}
+
+/// The threshold set at the close of `origin` for the return ending on `target`, the next
+/// portfolio date. The latest origin has no target yet.
+@derive(Copy)
+pub struct Forecast {
+    pub origin: std.time.Date
+    pub target: Option<std.time.Date>
+    pub threshold: Threshold
+}
+
+/// Input the models refuse. `at` is the position of the first offending row.
+@derive(Copy, Eq)
+pub enum Error {
+    InvalidConfidence
+    InvalidWindow
+    InvalidMean
+    InvalidDecay
+    InvalidBackcast
+    UnorderedDate { at: u64 }
+    NonFiniteReturn { at: u64 }
+    MisalignedForecast { at: u64 }
+    NonFiniteThreshold { at: u64 }
+}
+
+/// One forecast per return, in the same order. Each uses only the returns up to its origin.
+pub fn Model.forecasts(m: Model, returns: [DatedReturn]) -> Vec<Forecast> fails { Error } {
+    check_model(m)?
+    check_returns(returns)?
+    let thresholds = match m {
+        .Historical { confidence, window, interpolation } =>
+            historical(returns, confidence, window, interpolation)
+        .GaussianEwma { confidence, mean, decay, backcast } =>
+            gaussian_ewma(returns, confidence, mean, decay, backcast)
+    }
+    let forecasts: Vec<Forecast> = Vec.with_capacity(returns.len())
+    for i in 0..returns.len() {
+        let target: Option<std.time.Date> =
+            if i + 1 < returns.len() { .Some(returns[i + 1].date) } else { .None }
+        forecasts.push(Forecast { origin: returns[i].date, target, threshold: thresholds[i] })
+    }
+    forecasts
+}
+
+pub fn Model.confidence(m: Model) -> f64 {
+    match m {
+        .Historical { confidence, .. } => confidence
+        .GaussianEwma { confidence, .. } => confidence
+    }
+}
+
+priv fn check_model(m: Model) fails { Error } {
+    check_confidence(m.confidence())?
+    match m {
+        .Historical { window, .. } => if window == 0 { fail Error.InvalidWindow }
+        .GaussianEwma { mean, decay, backcast, .. } => {
+            if !std.f64.is_finite(mean) { fail Error.InvalidMean }
+            if !(decay > 0.0 && decay < 1.0) { fail Error.InvalidDecay }
+            if backcast == 0 { fail Error.InvalidBackcast }
+        }
+    }
+}
+
+priv fn check_confidence(confidence: f64) fails { Error } {
+    if !(confidence > 0.0 && confidence < 1.0) { fail Error.InvalidConfidence }
+}
+
+priv fn check_returns(returns: [DatedReturn]) fails { Error } {
+    for i in 0..returns.len() {
+        if i > 0 && std.time.days_from_civil(returns[i].date) <= std.time.days_from_civil(returns[i - 1].date) {
+            fail Error.UnorderedDate { at: i }
+        }
+        if returns[i].value is .Some(x) && !std.f64.is_finite(x) { fail Error.NonFiniteReturn { at: i } }
+    }
+}
+
+priv fn historical(returns: [DatedReturn], confidence: f64, window: u64, interpolation: Interpolation) -> Vec<Threshold> {
+    let thresholds: Vec<Threshold> = Vec.with_capacity(returns.len())
+    let valid: Vec<f64> = []
+    // The last `window` entries of `valid`, in ascending order.
+    let sorted: Vec<f64> = []
+    let current: Threshold = .Missing(.InsufficientHistory)
+    for r in returns {
+        if r.value is .Some(x) {
+            if valid.len() >= window {
+                let oldest = valid[valid.len() - window]
+                let _ = sorted.try_remove(sorted.view_of().partition_point { y => y < oldest })
+            }
+            sorted.push(x)
+            let at = sorted.len() - 1
+            while at > 0 && sorted[at - 1] > x {
+                sorted[at] = sorted[at - 1]
+                at -= 1
+            }
+            sorted[at] = x
+            valid.push(x)
+            if sorted.len() == window {
+                current = .Value(match interpolation {
+                    .Linear => linear_quantile(sorted, 1.0 - confidence)
+                })
+            }
+        }
+        thresholds.push(current)
+    }
+    thresholds
+}
+
+/// How far a position may be from a whole number and still be that number. `1 - confidence` is
+/// inexact in binary, and a whole position must return the observation itself.
+priv const POSITION_ROUNDING: f64 = 1e-9
+
+/// The quantile of nonempty ascending values at position `(n - 1) * probability`.
+priv fn linear_quantile(sorted: [f64], probability: f64) -> f64 {
+    let exact = (sorted.len() - 1).to_f64() * probability
+    let nearest = std.f64.round(exact)
+    let position = if std.f64.abs(exact - nearest) < POSITION_ROUNDING { nearest } else { exact }
+    let below = std.f64.floor(position)
+    let i = below.to_u64()
+    if position == below { return sorted[i] }
+    sorted[i] + (position - below) * (sorted[i + 1] - sorted[i])
+}
+
+priv fn gaussian_ewma(returns: [DatedReturn], confidence: f64, mean: f64, decay: f64, backcast: u64) -> Vec<Threshold> {
+    let thresholds: Vec<Threshold> = Vec.with_capacity(returns.len())
+    let quantile = normal_quantile(1.0 - confidence)
+    let count: u64 = 0
+    let sum_of_squares: f64 = 0.0
+    let variance: f64 = 0.0
+    for r in returns {
+        if r.value is .Some(x) {
+            count += 1
+            if count <= backcast {
+                sum_of_squares += x * x
+                variance = sum_of_squares / count.to_f64()
+            } else {
+                variance = decay * variance + (1.0 - decay) * (x * x)
+            }
+        }
+        thresholds.push(
+            if count < backcast { .Missing(.InsufficientHistory) }
+            else if variance == 0.0 { .Missing(.ZeroVolatility) }
+            else { .Value(mean + std.f64.sqrt(variance) * quantile) }
+        )
+    }
+    thresholds
+}

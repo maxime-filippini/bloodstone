@@ -1,0 +1,140 @@
+namespace engine.risk
+
+/// Why a return date has no comparison.
+@derive(Copy, Eq)
+pub enum Exclusion { ReturnWithheld, InsufficientHistory, ZeroVolatility }
+
+/// How a realized return compares with the threshold set at the portfolio date before it.
+@derive(Copy, Eq)
+pub enum Outcome {
+    Within
+    /// The return is strictly below the threshold.
+    Exception
+    Excluded(Exclusion)
+}
+
+@derive(Copy)
+pub struct Comparison {
+    pub date: std.time.Date
+    pub outcome: Outcome
+}
+
+@derive(Copy, Eq)
+pub struct ExclusionCounts {
+    pub return_withheld: u64 = 0
+    pub insufficient_history: u64 = 0
+    pub zero_volatility: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Diagnostic { NoComparisons, SmallSample }
+
+/// Kupiec's proportion-of-failures test over a whole sample. The observed rate and the test need
+/// at least one comparison.
+pub struct Kupiec {
+    pub comparisons: u64
+    pub exceptions: u64
+    pub expected_rate: f64
+    pub observed_rate: Option<f64>
+    pub likelihood_ratio: Option<f64>
+    pub p_value: Option<f64>
+    pub diagnostic: Option<Diagnostic>
+}
+
+/// The comparison for every return date, and their summary.
+pub struct Backtest {
+    pub comparisons: Vec<Comparison>
+    pub excluded: ExclusionCounts
+    /// The first and last dates that were compared.
+    pub first: Option<std.time.Date>
+    pub last: Option<std.time.Date>
+    pub kupiec: Kupiec
+}
+
+/// Compares each return with the forecast made one portfolio date earlier. `forecasts` holds one
+/// row per return, as `Model.forecasts` emits them.
+pub fn backtest(returns: [DatedReturn], forecasts: [Forecast], confidence: f64, small_sample_below: u64) -> Backtest fails { Error } {
+    check_confidence(confidence)?
+    check_returns(returns)?
+    check_forecasts(returns, forecasts)?
+    let comparisons: Vec<Comparison> = Vec.with_capacity(returns.len())
+    let excluded = ExclusionCounts {}
+    let compared: u64 = 0
+    let exceptions: u64 = 0
+    let first: Option<std.time.Date> = .None
+    let last: Option<std.time.Date> = .None
+    for i in 0..returns.len() {
+        let date = returns[i].date
+        // Nothing precedes the first return, so there is no history to forecast it from.
+        let prior: Threshold =
+            if i > 0 { forecasts[i - 1].threshold } else { .Missing(.InsufficientHistory) }
+        let outcome = compare(returns[i].value, prior)
+        match outcome {
+            .Excluded(.ReturnWithheld) => { excluded.return_withheld += 1 }
+            .Excluded(.InsufficientHistory) => { excluded.insufficient_history += 1 }
+            .Excluded(.ZeroVolatility) => { excluded.zero_volatility += 1 }
+            .Within | .Exception => {
+                compared += 1
+                if outcome is .Exception { exceptions += 1 }
+                if first.is_none() { first = .Some(date) }
+                last = .Some(date)
+            }
+        }
+        comparisons.push(Comparison { date, outcome })
+    }
+    let kupiec = kupiec(compared, exceptions, confidence, small_sample_below)
+    Backtest { comparisons, excluded, first, last, kupiec }
+}
+
+priv fn check_forecasts(returns: [DatedReturn], forecasts: [Forecast]) fails { Error } {
+    for i in 0..std.num.max(returns.len(), forecasts.len()) {
+        if i >= returns.len() || i >= forecasts.len()
+            || std.time.days_from_civil(returns[i].date) != std.time.days_from_civil(forecasts[i].origin) {
+            fail Error.MisalignedForecast { at: i }
+        }
+        if forecasts[i].threshold is .Value(x) && !std.f64.is_finite(x) { fail Error.NonFiniteThreshold { at: i } }
+    }
+}
+
+priv fn compare(realized: Option<f64>, threshold: Threshold) -> Outcome {
+    let .Some(x) = realized else { return .Excluded(.ReturnWithheld) }
+    match threshold {
+        .Value(limit) => if x < limit { .Exception } else { .Within }
+        .Missing(.InsufficientHistory) => .Excluded(.InsufficientHistory)
+        .Missing(.ZeroVolatility) => .Excluded(.ZeroVolatility)
+    }
+}
+
+/// The test for `exceptions` out of `comparisons` when `1 - confidence` of them are expected.
+priv fn kupiec(comparisons: u64, exceptions: u64, confidence: f64, small_sample_below: u64) -> Kupiec
+    requires exceptions <= comparisons
+{
+    let expected_rate = 1.0 - confidence
+    if comparisons == 0 {
+        return Kupiec {
+            comparisons, exceptions, expected_rate
+            observed_rate: .None, likelihood_ratio: .None, p_value: .None
+            diagnostic: .Some(.NoComparisons)
+        }
+    }
+    let n = comparisons.to_f64()
+    let hits = exceptions.to_f64()
+    let misses = (comparisons - exceptions).to_f64()
+    // The same terms as the usual difference of two log-likelihoods, paired so that they cancel
+    // before they are added up.
+    let ratio = 2.0 * (log_ratio(hits, n * expected_rate) + log_ratio(misses, n * confidence))
+    let likelihood_ratio = std.f64.max(ratio, 0.0)
+    Kupiec {
+        comparisons, exceptions, expected_rate
+        observed_rate: .Some(hits / n)
+        likelihood_ratio: .Some(likelihood_ratio)
+        // The upper tail of a chi-squared variable with one degree of freedom.
+        p_value: .Some(std.f64.erfc(std.f64.sqrt(likelihood_ratio / 2.0)))
+        diagnostic: if comparisons < small_sample_below { .Some(.SmallSample) } else { .None }
+    }
+}
+
+/// `observed * ln(observed / expected)`, taking `0 * ln 0` as 0.
+priv fn log_ratio(observed: f64, expected: f64) -> f64 {
+    if observed == 0.0 { 0.0 } else { observed * std.f64.ln(observed / expected) }
+}
