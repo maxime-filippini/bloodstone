@@ -8,7 +8,7 @@ A daily run answers four questions. What data was available at the cutoff? Which
 
 The first client is a separate VaR benchmark. It needs reliable results without knowing provider formats, object keys or deployment details. An operator needs to register assets and portfolios, trigger an equivalent run manually, inspect a failure and replay a historical result with its original inputs. A researcher should be able to download the data without depending on the service's implementation language.
 
-The first release targets roughly **200 registered assets, 50 portfolios and one million daily observations**. Refresh the full available history within the chosen date range for each active series on every scheduled run. Start with EODHD daily equities, ETFs and FX, plus cash positions. Include inactive and delisted securities when required by historical holdings. Establish how the provider represents delisted instruments before promising coverage.
+The first release targets roughly **200 registered assets, 50 portfolios and one million daily observations**. Refresh the full available history within the chosen date range for each active series on every scheduled run. Start with EODHD daily equities, ETFs, splits and FX, plus cash positions. Include inactive and delisted securities when required by historical holdings. Establish how the provider represents delisted instruments before promising coverage.
 
 Preserve [Quarry's product scope](https://github.com/maxime-filippini/quarry/blob/ce765d9bd3694243a12250ec9fde46eda83cac39/docs/SCOPE.md) with three architectural changes.
 
@@ -52,11 +52,11 @@ Define each shared record once in Blood. Start with run descriptors, portfolio s
 
 ## 4. Catalog and inputs
 
-D1 holds providers, assets, symbol mappings, default and per-subject routing, portfolios, dated snapshots, holdings, run summaries and step attempts. Give assets and portfolios stable IDs independent of names and provider tickers. A provider symbol resolves unambiguously within that provider. An asset override takes precedence over a dataset default. Missing routes are explicit errors. Registration is idempotent and preserves the previous state if a symbol conflicts.
+D1 holds providers, markets and their closures, assets, symbol mappings, default and per-subject routing, portfolios, dated snapshots, holdings, run summaries and step attempts. Give assets and portfolios stable IDs independent of names and provider tickers. A provider symbol resolves unambiguously within that provider. An asset override takes precedence over a dataset default. Missing routes are explicit errors. Registration is idempotent and preserves the previous state if a symbol conflicts.
 
 A portfolio has one base currency, a status and unique dated snapshots. Each snapshot is a complete replacement with at most one holding per asset. Security quantities are integral for v1. Cash is a monetary amount in its own currency. Preserve precision through storage and serialization. Reject ambiguous timestamps, invalid calendar dates, unknown assets and inconsistent currencies. Use one consistent catalog revision for a run, including holdings effective before the start of the requested interval.
 
-The Blood planner resolves all required security histories and FX pairs from the frozen catalog. Deduplicate identical provider requests. For an asset quoted in currency A and a portfolio in B, request A/B, where one A buys the stated number of B. The same currency uses identity. Inversion requires a known opposite pair and a positive rate. Do not silently substitute a different path.
+The Blood planner resolves all required security histories, splits and FX pairs from the frozen catalog. Deduplicate identical provider requests. For an asset quoted in currency A and a portfolio in B, request A/B, where one A buys the stated number of B. The same currency uses identity. Inversion requires a known opposite pair and a positive rate. Do not silently substitute a different path.
 
 ### Three storage layers
 
@@ -66,32 +66,33 @@ The Blood planner resolves all required security histories and FX pairs from the
 | Canonical | Ordered validated EOD prices and FX observations, subject, provider and rejection report | Reject impossible dates and duplicate accepted dates. Count invalid rows with source index and reason. |
 | Derived | Base-currency returns, forecasts, breaches, backtest summaries and diagnostics | Include run, portfolio, coverage, model and input references. JSON for the API, Parquet for tabular downloads. |
 
-An invalid document fails its series. A malformed row in a valid array can be rejected without discarding its neighbors. Prices require a positive finite close. Validate non-null open, high, low and adjusted close as positive finite values, and volume as finite and nonnegative. Preserve missing adjusted close in canonical storage. Decide separately whether a series can support total returns. FX uses the positive finite close as the rate. A series with no usable observations fails. Bound input sizes, rejected-row details and error reports.
+An invalid document fails its series. A malformed row in a valid array can be rejected without discarding its neighbors. Prices require a positive finite close. Validate non-null open, high, low and adjusted close as positive finite values, and volume as finite and nonnegative. Preserve missing adjusted close in canonical storage. It withholds the returns that need it. FX uses the positive finite close as the rate. A series with no usable observations fails. Bound input sizes, rejected-row details and error reports.
 
 Handle invalid credentials and exhausted provider quota distinctly from a missing symbol, timeout, rate limit or transient server error. Use bounded concurrency and backoff with a retry budget. Never log the full request URL when it carries a token. The provider account sets the quota. Introduce coordination across runs if overlapping requests would exceed it.
 
 ## 5. Financial conventions
 
-**Proposed defaults pending fixture review.** Quarry left valuation, calendar alignment and the production model set open. Resolve them with hand-worked examples and record the accepted policy version before integrating the engines. Never change those choices silently in a replay.
+**Policy version 1.** [Financial conventions](CONVENTIONS.md) holds the accepted rules, their hand-worked examples, the reason codes and the comparison tolerances. [Synthetic fixtures](../fixtures/financial/README.md) cover each one. Record the policy version in every run plan. A change to a rule or a default needs a new version, never a silent change in a replay. The summary below defers to that document.
 
 ### Returns and dates
 
-- A snapshot dated t takes effect at that close. The interval ending at t uses the latest snapshot on or before the previous close. A deposit or trade at t does not count as market performance over that interval. Before inception there is no return.
-- Proposed security performance uses beginning market value weights and adjusted total-return factors. For a local total-return factor F and direct FX rates X, the base-currency factor is F × X(t) / X(t−1). Beginning values use actual holdings and contemporaneous prices. Never apply the same dividend or split twice. Document how quantities change after corporate actions. If the required adjustment history is unavailable, emit a reason and withhold the affected result.
-- Example for a single foreign asset with no flows. A local move from 100 to 102 and a rate change from 1.10 to 1.12 gives a base return of (102 × 1.12) / (100 × 1.10) − 1, about 3.854545%. A deposit made at the ending close leaves this return unchanged. For foreign cash with no interest, only the FX factor applies.
-- Define the portfolio calendar, close cutoffs, fixing source, stale-price limit and holiday handling explicitly. A closed market may carry a prior local price while FX moves. A missing quote on an open day is a data-quality event. Never use a future quote, silently drop a missing position, renormalize surviving weights or clip a suspected outlier without a declared rule.
-- Keep each portfolio's valid history independent. A shorter portfolio must not truncate another's forecasts. Require the same output whether a portfolio runs alone or in a batch. Flag nonpositive starting value and undefined rates explicitly. Include split, dividend, rebalance, cash, zero-value and holiday cases in review.
+- A snapshot dated t takes effect at that close. The interval ending at t uses the latest snapshot on or before the previous close, so a deposit or trade at t is not performance. The base date has no return.
+- Weights use quantities, raw closes and FX rates at the start of the interval. Performance is the ratio of adjusted closes times the ratio of FX rates. Foreign cash earns only the FX move. Moves from 100 to 102 and from 1.10 to 1.12 return (102 × 1.12) / (100 × 1.10) − 1, about 3.854545%.
+- Declared splits adjust the quantity from the ex-date. An adjustment that no declared split explains withholds returns until the next snapshot.
+- Each market has an explicit calendar. A closed market carries its last quote for at most 14 days while other markets and FX move. A quote or fixing missing on an open day withholds both returns that touch it.
+- A withheld return is null with its reasons. Never use a future quote, silently drop a missing position, renormalize surviving weights, span a gap or clip a return. A nonpositive starting value has no return.
+- Keep each portfolio's valid history independent. A shorter portfolio must not truncate another's forecasts. Require the same output whether a portfolio runs alone or in a batch.
 
 ### Forecasts and backtests
 
-Start with the model pair explored in [Quarry's provisional scope](https://github.com/maxime-filippini/quarry/blob/5c6fdf9e3021bc0b800496fc354ba8864f6b4779/packages/codegen/src/provisional.ts). Persist the concrete model settings, including confidence, window, interpolation, mean, decay and warm-up, in every run plan.
+Persist the concrete model settings in every run plan.
 
-1. Historical simulation uses the lower empirical quantile at 1 − confidence over the trailing window through t. Start with 99% confidence, 250 returns and linear interpolation between adjacent order statistics.
-2. Gaussian EWMA starts with a 20-return mean-square backcast, then updates variance with decay 0.94 and the current squared return. The forecast equals configured mean plus current volatility times the lower standard normal quantile. Specify zero-volatility and insufficient-history outcomes. Verify both zero and nonzero means.
-3. A signed return threshold computed at close t forecasts the next eligible return. Store forecast origin and target separately. An exception occurs only when the realized return is strictly below the prior threshold. Equality is not a breach. Exclude missing comparisons and report their count.
-4. Implement the whole-sample Kupiec proportion-of-failures test. Report comparison count, exception count, expected and observed rates, likelihood ratio, p-value and sample dates. Cover no observations, no breaches and all breaches. Produce a diagnostic for insufficient data.
+1. Historical simulation at 99% confidence takes the linearly interpolated lower quantile of the last 250 valid returns.
+2. Gaussian EWMA at 99% confidence uses mean 0, decay 0.94 and a 20-return mean-square backcast. It gives no threshold while the variance is zero.
+3. A signed threshold computed at close t forecasts the return of the next portfolio date. Store forecast origin and target separately. An exception occurs only when the realized return is strictly below the prior threshold. Exclude missing comparisons and report their count by reason.
+4. The whole-sample Kupiec proportion-of-failures test reports comparison count, exception count, expected and observed rates, likelihood ratio, p-value and sample dates. No comparisons, or fewer than 250, produce a diagnostic.
 
-Use [pinned tail-lib regression cases](https://github.com/maxime-filippini/tail-lib/blob/9c44c9e2e79899c5e18981a489a0e8f9fd04a3d4/tests/test_regression.py) as an independent check where permitted. Keep public fixtures synthetic and document provenance. Match dates, missingness and counts exactly. For the finite reference cases use relative tolerance 1e-10 and zero absolute tolerance. Define separate error bounds for new numerical cases. An earlier forecast must be invariant to later returns. Agreement with a fixture establishes implementation parity only.
+Use [pinned tail-lib regression cases](https://github.com/maxime-filippini/tail-lib/blob/9c44c9e2e79899c5e18981a489a0e8f9fd04a3d4/tests/test_regression.py) as an independent check, under the [redistribution rules](CONVENTIONS.md#external-references). Keep public fixtures synthetic and document provenance. An earlier forecast must be invariant to later returns. Agreement with a fixture establishes implementation parity only.
 
 ## 6. Run lifecycle
 
