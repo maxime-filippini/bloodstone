@@ -1,0 +1,21 @@
+{
+  "name": "bloodstone",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r run build",
+    "check": "vp check && ./scripts/blood.sh check && ./scripts/blood.sh lint",
+    "fix": "vp check --fix",
+    "ready": "pnpm run check && pnpm run build && pnpm run test",
+    "test": "./scripts/blood.sh test && pnpm -r run test"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "packageManager": "pnpm@12.30.1"
+}

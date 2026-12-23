@@ -1,0 +1,16 @@
+{
+  "name": "@bloodstone/engine",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./engine.wasm": "./dist/engine.wasm"
+  },
+  "scripts": {
+    "build": "../../scripts/blood.sh build engine --emit cdylib --target wasm32-unknown-unknown -o packages/engine/dist/engine.wasm",
+    "test": "vp test run"
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
+  }
+}
