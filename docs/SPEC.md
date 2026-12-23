@@ -34,7 +34,7 @@ A developer can run this fixture offline, inspect the accepted and rejected rows
 | `packages/bindings` | Worker-only Wasm import, memory ownership, checked exports and typed Effect errors. |
 | `packages/api` | Shared Effect HTTP endpoint declarations, response schemas and typed client. Keep credentials and platform bindings out of the client graph. |
 | `packages/pipeline` | Effect program for a fixed sequence of named steps. Tests supply a local runner, fake clock, transport and stores. |
-| `infra` | Alchemy stack, Worker entrypoints, Access, D1, R2, Workflow, cron and an optional container owner. |
+| `infra` | Everything that depends on Alchemy: the stack, Worker entrypoints, D1, R2, Cloudflare Workflows, Access, cron and an optional container owner. |
 | `apps/web` | Later TypeScript operator UI. Owns forms and charts. Consumes the same API as other clients. |
 
 The TypeScript host makes authorized network calls, reads and writes bytes, enforces resource budgets and sequences retries. Blood decides which series a portfolio needs, how to interpret each response, whether a row is valid and how to compute and encode results. The host can pass a large dataset through without constructing any JavaScript row objects.
