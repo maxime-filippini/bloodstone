@@ -1,0 +1,114 @@
+/// Text and numbers with a rule. Decoding refuses a value that breaks it. Building one, as in
+/// `Quantity(text)`, traps on it, so ask `is_quantity(text)` first when the text is not known.
+///
+/// Each function here that a rule calls has a TypeScript twin in `src/checks.ts`. The round-trip
+/// tests hold the two to the same answers.
+namespace contracts
+
+/// Any text except the empty one.
+pub type Name = str where self != ""
+
+/// Three capital letters, as in ISO 4217. Whether the currency exists is not checked.
+pub type Currency = str where is_currency(self)
+
+/// A real `YYYY-MM-DD` date from year 1 to 9999.
+pub type CalendarDate = str where is_calendar_date(self)
+
+/// A UTC instant to the millisecond, `2026-12-23T14:41:42.000Z`, as JavaScript writes it.
+pub type Instant = str where is_instant(self)
+
+/// An `i64` in decimal, because a JavaScript number is exact only up to 2^53.
+pub type Quantity = str where is_quantity(self)
+
+/// A decimal amount such as `-1250.50`, kept digit for digit.
+pub type Money = str where is_decimal(self)
+
+/// Any `f64` except NaN and the infinities, which JSON cannot write.
+pub type Finite = f64 where self >= -1.7976931348623157e308 && self <= 1.7976931348623157e308
+
+/// Strictly between 0 and 1.
+pub type Fraction = f64 where self > 0.0 && self < 1.0
+
+pub type Positive = u32 where self >= 1
+
+pub fn is_currency(s: str) -> bool {
+    if s.len() != 3 { return false }
+    for i in 0..3 { if s.byte(i) < 'A' || s.byte(i) > 'Z' { return false } }
+    true
+}
+
+pub fn is_calendar_date(s: str) -> bool { s.len() == 10 && starts_with_date(s) }
+
+pub fn is_instant(s: str) -> bool {
+    s.len() == 24 && starts_with_date(s)
+        && s.byte(10) == 'T' && s.byte(13) == ':' && s.byte(16) == ':' && s.byte(19) == '.' && s.byte(23) == 'Z'
+        && all_digits(s, 11, 13) && all_digits(s, 14, 16) && all_digits(s, 17, 19) && all_digits(s, 20, 23)
+        && number(s, 11, 13) < 24 && number(s, 14, 16) < 60 && number(s, 17, 19) < 60
+}
+
+pub fn is_quantity(s: str) -> bool {
+    let start: u64 = if s.starts_with("-") { 1 } else { 0 }
+    if s == "0" { return true }
+    if !all_digits(s, start, s.len()) || s.byte(start) == '0' { return false }
+    let digits = s.len() - start
+    if digits != 19 { return digits < 19 }
+    let limit = if start == 1 { "9223372036854775808" } else { "9223372036854775807" }
+    for i in 0..19 {
+        if s.byte(start + i) != limit.byte(i) { return s.byte(start + i) < limit.byte(i) }
+    }
+    true
+}
+
+pub fn is_decimal(s: str) -> bool {
+    let start: u64 = if s.starts_with("-") { 1 } else { 0 }
+    let point = s.len()
+    for i in start..s.len() { if s.byte(i) == '.' { point = i; break } }
+    if !all_digits(s, start, point) || (point > start + 1 && s.byte(start) == '0') { return false }
+    point == s.len() || all_digits(s, point + 1, s.len())
+}
+
+/// Expects at least ten bytes.
+priv fn starts_with_date(s: str) -> bool {
+    if s.byte(4) != '-' || s.byte(7) != '-' { return false }
+    if !all_digits(s, 0, 4) || !all_digits(s, 5, 7) || !all_digits(s, 8, 10) { return false }
+    let year = number(s, 0, 4)
+    let month = number(s, 5, 7)
+    let day = number(s, 8, 10)
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let last: u32 = match month {
+        2 => if leap { 29 } else { 28 }
+        4 | 6 | 9 | 11 => 30
+        _ => 31
+    }
+    year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= last
+}
+
+/// Whether `s[from..to]` is digits, and at least one.
+priv fn all_digits(s: str, from: u64, to: u64) -> bool {
+    for i in from..to { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    from < to
+}
+
+priv fn number(s: str, from: u64, to: u64) -> u32 {
+    let n: u32 = 0
+    for i in from..to { n = n * 10 + (s.byte(i) - '0').to_u32() }
+    n
+}
+
+// The deriver reads a refined field by itself. Inside `Option` or `Vec` the type needs `std.Json`.
+
+impl std.Json for CalendarDate {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, x) }
+    fn from_json(bytes: [u8], mut at: u64) -> CalendarDate fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> CalendarDate fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let text = std.json.get_str(bytes, mut at)?
+        if !is_calendar_date(text) {
+            fail std.json.Bad { at: start, field: .None, expected: "CalendarDate", found: .Str }
+        }
+        CalendarDate(text)
+    }
+    fn absent() -> CalendarDate fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "CalendarDate", found: .Missing }
+    }
+}

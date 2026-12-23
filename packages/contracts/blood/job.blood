@@ -1,0 +1,43 @@
+namespace contracts
+
+pub type JobVersion = u32 where self == 1
+
+/// The frozen inputs of one portfolio's calculation. Provider data travels separately, as bytes.
+@derive(Wire)
+pub struct Job {
+    pub version: JobVersion
+    pub run: Name
+    pub portfolio: Name
+    /// The version of the financial conventions to apply.
+    pub policy: Positive
+    pub base_currency: Currency
+    /// The last complete UTC day whose data may be used.
+    pub as_of: CalendarDate
+    pub planned_at: Instant
+    pub snapshots: Vec<Snapshot>
+    pub models: Vec<Model>
+}
+
+/// Everything the portfolio holds from the close of `date`, replacing any earlier snapshot.
+@derive(Wire)
+pub struct Snapshot {
+    pub date: CalendarDate
+    pub holdings: Vec<Holding>
+}
+
+@derive(Wire)
+pub enum Holding {
+    Security { asset: Name, quantity: Quantity }
+    Cash { currency: Currency, amount: Money }
+}
+
+/// A value-at-risk model with every setting it depends on.
+@derive(Wire, Copy)
+pub enum Model {
+    HistoricalSimulation { confidence: Fraction, window: Positive, interpolation: Interpolation }
+    GaussianEwma { confidence: Fraction, mean: Finite, decay: Fraction, backcast: Positive }
+}
+
+/// How a quantile between two observed returns is read.
+@derive(Wire, Copy)
+pub enum Interpolation { Linear }

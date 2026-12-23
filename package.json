@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "pnpm -r run build",
+    "build": "pnpm -r --workspace-concurrency=1 run build",
     "check": "vp check && ./scripts/blood.sh check && ./scripts/blood.sh lint",
     "fix": "vp check --fix",
     "ready": "pnpm run check && pnpm run build && pnpm run test",

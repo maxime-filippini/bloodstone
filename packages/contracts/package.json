@@ -1,0 +1,21 @@
+{
+  "name": "@bloodstone/contracts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "../../scripts/blood.sh build contracts.main -o packages/contracts/dist/contracts",
+    "generate": "pnpm run build && ./dist/contracts generate > src/generated.ts",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "rolldown": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

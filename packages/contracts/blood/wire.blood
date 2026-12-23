@@ -1,0 +1,267 @@
+namespace contracts
+
+/// A type that crosses between Blood and TypeScript as JSON.
+///
+/// `@derive(contracts.Wire)` writes both sides from one definition: `std.Json` for the type, and
+/// the Effect Schema that `contracts.main` collects into `src/generated.ts`. It refuses a type
+/// that the two languages could read differently. docs/CONTRACTS.md lists the mapping.
+@deriver(
+    contracts.derive_wire,
+    outputs: ["default", "impl std.Json for {T}"],
+    // `std.meta.derive_json` looks its helpers up in this list, so it repeats those of `std.Json`.
+    uses: [
+        std.Json, std.json.lex, std.json.skip_ws, std.json.skip_value_at, std.json.check_depth_at,
+        std.json.raw_value_at, std.json.put, std.json.put_raw_or_null, std.Default, std.Option, std.Map.len,
+    ],
+)
+pub trait Wire {
+    /// The TypeScript declaration of `Self`: `contracts.Wire.typescript(Option<Job>.None)`.
+    fn typescript(probe: Option<Self>) -> str
+}
+
+/// The key that names the variant of a tagged enum. Effect matches errors and unions on it.
+priv const TAG: str = "_tag"
+
+@budget(max_steps: 4000000)
+pub fn derive_wire(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let text = declaration(s)?
+        let json = json_schema(s)?
+        match std.meta.derive_json(json) {
+            .Emit { types, pats, exprs, fns } => {
+                let b = std.meta.Builder { types: types.clone(), pats: pats.clone(), exprs: exprs.clone() }
+                let body = quote { $text }
+                let target = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
+                let typescript = std.meta.ImplFn { name: "typescript", overflow: .Default, body }
+                std.meta.items(b, [
+                    .Impl { trait_def: s.trait_def, self_type: target, fns: [typescript] }
+                    .Impl { trait_def: json.trait_def, self_type: target, fns: fns.clone() }
+                ])
+            }
+            refusal => refusal
+        }
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason }
+    }
+}
+
+/// `s` as the `std.Json` deriver expects it, with the options that keep it in step with
+/// `declaration`: unknown keys are refused, and variants have their wire names and tag.
+priv fn json_schema(s: std.meta.Schema) -> std.meta.Schema fails { std.meta.Refused } {
+    let json = s.clone()
+    json.trait_def = std.meta.declared_use(s, "std.Json")?
+
+    // Only the trait being derived is reflected with `Self` in its signatures. Put it back.
+    let self_type = std.meta.Ty { id: json.types.len() }
+    json.types.push(.SelfType)
+    let .Trait { fns } = std.meta.def_info(s, json.trait_def).shape else { fail refused("", "`std.Json` is not a trait") }
+    let signatures = fns.clone()
+    for f in mut signatures {
+        if f.name == "to_json" { f.params[0].ty = self_type } else { f.return_type = self_type }
+    }
+    json.defs[json.trait_def.id].shape = .Trait { fns: signatures }
+
+    // `implemented` lists `Wire` types. `declaration` has already checked every field.
+    json.implemented = []
+    for id in 0..json.types.len() { json.implemented.push(std.meta.Ty { id }) }
+
+    let header: Vec<std.meta.AttrArg> = [std.meta.AttrArg { key: "deny_unknown_fields", value: .Bool { value: true } }]
+    if std.meta.def_info(s, s.target).shape is .Enum { linear, variants } {
+        if !is_plain(variants) { header.push(std.meta.AttrArg { key: "tag", value: .Str { value: TAG } }) }
+        let renamed = variants.clone()
+        for v in mut renamed { v.attrs = [std.meta.AttrArg { key: "rename", value: .Str { value: snake_case(v.name) } }] }
+        json.defs[s.target.id].shape = .Enum { linear, variants: renamed }
+    }
+    json.def_attrs[s.target.id] = header
+    json
+}
+
+priv fn declaration(s: std.meta.Schema) -> str fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let info = std.meta.def_info(s, s.target)
+    if info.type_args.len() > 0 || info.generic_path != "" { fail refused("", "a generic type has no single schema") }
+    let schema = match info.shape {
+        .Struct { fields, .. } => {
+            if fields.len() == 0 { fail refused("", "a record needs a field") }
+            "Schema.Struct(${object(s, fields, "")?})"
+        }
+        .Enum { variants, .. } => {
+            if variants.len() == 0 { fail refused("", "an enum needs a variant") }
+            if is_plain(variants) { literals(variants)? } else { union(s, variants)? }
+        }
+        _ => fail refused("", "only structs and enums cross the wire")
+    }
+    let name = info.name
+    "${comment(info.doc, "")}export const ${name} = ${schema}.annotate({ identifier: \"${name}\" });\nexport type ${name} = typeof ${name}.Type;\n"
+}
+
+/// Whether no variant has fields, so that a string is enough.
+priv fn is_plain(variants: Vec<std.meta.Variant>) -> bool {
+    for v in variants { if v.fields.len() > 0 { return false } }
+    true
+}
+
+priv fn literals(variants: Vec<std.meta.Variant>) -> str fails { std.meta.Refused } {
+    let names: Vec<str> = []
+    for v in variants {
+        if v.private { fail refused(v.name, "a private variant cannot cross the wire") }
+        names.push("\"${snake_case(v.name)}\"")
+    }
+    "Schema.Literals([${std.text.join(names, ", ")}])"
+}
+
+priv fn union(s: std.meta.Schema, variants: Vec<std.meta.Variant>) -> str fails { std.meta.Refused } {
+    let cases = ""
+    for v in variants {
+        if v.private { fail refused(v.name, "a private variant cannot cross the wire") }
+        if v.positional { fail refused(v.name, "name the fields of a variant that crosses the wire") }
+        let fields = if v.fields.len() == 0 { "{}" } else { object(s, v.fields, "  ")? }
+        cases.push("${comment(v.doc, "  ")}  ${snake_case(v.name)}: ${fields},\n")
+    }
+    "Schema.TaggedUnion({\n${cases}})"
+}
+
+priv fn object(s: std.meta.Schema, fields: Vec<std.meta.Field>, indent: str) -> str fails { std.meta.Refused } {
+    let lines = ""
+    for f in fields {
+        if f.private { fail refused(f.name, "a private field cannot cross the wire") }
+        if f.name == TAG { fail refused(f.name, "`${TAG}` names the variant of an enum") }
+        if !(f.default is .Required) { fail refused(f.name, "a default would hide a missing key: use `Option`, which is written as null") }
+        lines.push("${comment(f.doc, "${indent}  ")}${indent}  ${f.name}: ${schema_of(s, f.name, f.ty)?},\n")
+    }
+    "{\n${lines}${indent}}"
+}
+
+priv fn schema_of(s: std.meta.Schema, field: str, ty: std.meta.Ty) -> str fails { std.meta.Refused } {
+    if std.meta.instance_item(s, ty, "std.Vec") is .Some(item) {
+        return "Schema.Array(${schema_of(s, field, item)?})"
+    }
+    if std.meta.instance_item(s, ty, "std.Option") is .Some(item) {
+        if std.meta.instance_item(s, item, "std.Option") is .Some(_) { fail refused(field, "null cannot say which `Option` is empty") }
+        return "Schema.NullOr(${schema_of(s, field, item)?})"
+    }
+    match std.meta.ty_node(s, ty) {
+        .Bool => "Schema.Boolean"
+        .Str => "Schema.String"
+        .Scalar { kind } => integer(field, kind, [])?
+        .Named { def, .. } => {
+            let info = std.meta.def_info(s, def)
+            if info.shape is .Refined { refined } { return refined_schema(s, field, refined)? }
+            if def.id == s.target.id { fail refused(field, "a recursive type cannot cross the wire") }
+            if !std.meta.has_impl(s, ty) { fail refused(field, "`${info.path}` does not derive `contracts.Wire`") }
+            info.name
+        }
+        _ => fail refused(field, "this type has no JSON form in the contracts")
+    }
+}
+
+priv fn integer(field: str, kind: std.meta.Scalar, checks: Vec<str>) -> str fails { std.meta.Refused } {
+    let (low, high): (str, str) = match kind {
+        .U8 => ("0", "255")
+        .U16 => ("0", "65535")
+        .U32 => ("0", "4294967295")
+        .I8 => ("-128", "127")
+        .I16 => ("-32768", "32767")
+        .I32 => ("-2147483648", "2147483647")
+        .U64 | .I64 => fail refused(field, "a JavaScript number cannot hold every 64-bit integer: use `contracts.Quantity`")
+        .F64 => fail refused(field, "NaN and infinities would be written as null: use `contracts.Finite`, or a type with both bounds")
+        _ => fail refused(field, "only `f64` fractions cross the wire")
+    }
+    let all: Vec<str> = ["Schema.isBetween({ minimum: ${low}, maximum: ${high} })"]
+    for c in checks { all.push(c.clone()) }
+    "Schema.Int.check(${std.text.join(all, ", ")})"
+}
+
+/// Translates the rule of a refined type. A rule is a series of conditions joined by `&&`. Each
+/// one compares `self` with a literal or calls a function on it, such as `is_quantity(self)`,
+/// whose TypeScript twin is `isQuantity` in `src/checks.ts`.
+priv fn refined_schema(s: std.meta.Schema, field: str, refined: std.meta.Refined) -> str fails { std.meta.Refused } {
+    let base = std.meta.ty_node(s, refined.base)
+    let text = base is .Str
+    let checks: Vec<str> = []
+    let below = false
+    let above = false
+    for part in refined.rule.split("&&") {
+        let condition = part.trim()
+        if text && condition == "self != \"\"" { checks.push("Schema.isNonEmpty()"); continue }
+        if text && condition.ends_with("(self)") {
+            checks.push("Checks.${camel_case(condition[0..condition.len() - 6])}")
+            continue
+        }
+        let words = condition.split(" ")
+        if text || words.len() != 3 || words[0] != "self" || !is_number(words[2]) {
+            fail refused(field, "the rule of `${refined.name}` has no TypeScript form: `${condition}`")
+        }
+        let limit = words[2]
+        match words[1] {
+            "==" => { if refined.rule.contains("&&") || base is .Scalar { kind: .F64 } { fail refused(field, "`==` must be the whole rule of an integer") }; return "Schema.Literal(${limit})" }
+            ">" => { checks.push("Schema.isGreaterThan(${limit})"); below = true }
+            ">=" => { checks.push("Schema.isGreaterThanOrEqualTo(${limit})"); below = true }
+            "<" => { checks.push("Schema.isLessThan(${limit})"); above = true }
+            "<=" => { checks.push("Schema.isLessThanOrEqualTo(${limit})"); above = true }
+            _ => fail refused(field, "the rule of `${refined.name}` has no TypeScript form: `${condition}`")
+        }
+    }
+    match base {
+        .Str => "Schema.String.check(${std.text.join(checks, ", ")})"
+        .Scalar { kind: .F64 } => {
+            if !below || !above { fail refused(field, "`${refined.name}` needs both bounds, to exclude infinities") }
+            "Schema.Finite.check(${std.text.join(checks, ", ")})"
+        }
+        .Scalar { kind } => integer(field, kind, checks)?
+        _ => fail refused(field, "`${refined.name}` refines a type that has no TypeScript form")
+    }
+}
+
+/// Whether Blood and JavaScript read this literal as the same number.
+priv fn is_number(s: str) -> bool {
+    let digits: u64 = 0
+    for i in 0..s.len() {
+        match s.byte(i) {
+            '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => { digits += 1 }
+            '.' | 'e' | '-' => {}
+            _ => return false
+        }
+    }
+    digits > 0
+}
+
+priv fn comment(doc: str, indent: str) -> str {
+    if doc.trim().is_empty() { return "" }
+    let lines = doc.trim().replace("*/", "*\\/").lines()
+    if lines.len() == 1 { return "${indent}/** ${lines[0].trim()} */\n" }
+    let out = "${indent}/**\n"
+    for line in lines { out.push("${indent} * ${line.trim()}\n") }
+    out.push("${indent} */\n")
+    out
+}
+
+/// `GaussianEwma` as `gaussian_ewma`.
+priv fn snake_case(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            if i > 0 { out.push_byte('_') }
+            out.push_byte(c + 32)
+        } else { out.push_byte(c) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// `is_quantity` as `isQuantity`.
+priv fn camel_case(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let upper = false
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '_' { upper = true; continue }
+        out.push_byte(if upper && c >= 'a' && c <= 'z' { c - 32 } else { c })
+        upper = false
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn refused(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}
