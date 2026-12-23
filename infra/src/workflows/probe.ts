@@ -1,6 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { Effect, Layer } from "effect";
-import { Artifacts, Database } from "./resources.ts";
+import { Artifacts, Database } from "../resources.ts";
 
 /**
  * A smoke test for Workflows and the resources they bind to.

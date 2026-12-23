@@ -1,6 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import Probe from "@bloodstone/workflows/probe";
-import { Artifacts, Database } from "@bloodstone/workflows/resources";
+import Probe from "./workflows/probe.ts";
+import { Artifacts, Database } from "./resources.ts";
 import { Effect, Layer, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { AccessSettings, allows, makeAuthenticate, parseEmails, tokenHeader } from "./access.ts";
