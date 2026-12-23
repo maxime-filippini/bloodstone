@@ -3,9 +3,9 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vite-plus/test";
 
-const replay = fileURLToPath(new URL("../dist/replay", import.meta.url));
+const bloodstone = fileURLToPath(new URL("../dist/bloodstone", import.meta.url));
 const isDateNative = (...date: [number, number, number]) => {
-  const { status, stdout } = spawnSync(replay, ["is-date", ...date.map(String)], {
+  const { status, stdout } = spawnSync(bloodstone, ["is-date", ...date.map(String)], {
     encoding: "utf8",
   });
   return { status, stdout };

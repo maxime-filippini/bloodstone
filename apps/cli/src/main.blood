@@ -1,6 +1,6 @@
-namespace replay
+namespace cli
 
-priv const USAGE: str = "usage: replay is-date YEAR MONTH DAY"
+priv const USAGE: str = "usage: bloodstone is-date YEAR MONTH DAY"
 
 /// Exit status: 0 for a real date, 1 for an impossible one, 2 for bad usage.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {

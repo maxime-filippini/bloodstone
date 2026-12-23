@@ -226,7 +226,7 @@ importers:
         specifier: 'catalog:'
         version: 1.11.1(@types/node@24.19.5)(@vitest/ui@5.1.2)(yaml@2.9.1)
 
-  apps/replay:
+  apps/cli:
     devDependencies:
       '@bloodstone/engine':
         specifier: workspace:*
