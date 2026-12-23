@@ -1,0 +1,22 @@
+# Optional reference checkouts, never vendored
+/upstream/
+
+# Toolchain stores and builds
+.blood/
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Local infrastructure state and secrets
+.alchemy/
+.wrangler/
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+
+# Private data and local runs
+/data/
+/runs/
