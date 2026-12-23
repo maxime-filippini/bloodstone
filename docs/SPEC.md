@@ -92,7 +92,7 @@ Persist the concrete model settings in every run plan.
 3. A signed threshold computed at close t forecasts the return of the next portfolio date. Store forecast origin and target separately. An exception occurs only when the realized return is strictly below the prior threshold. Exclude missing comparisons and report their count by reason.
 4. The whole-sample Kupiec proportion-of-failures test reports comparison count, exception count, expected and observed rates, likelihood ratio, p-value and sample dates. No comparisons, or fewer than 250, produce a diagnostic.
 
-Use [pinned tail-lib regression cases](https://github.com/maxime-filippini/tail-lib/blob/9c44c9e2e79899c5e18981a489a0e8f9fd04a3d4/tests/test_regression.py) as an independent check, under the [redistribution rules](CONVENTIONS.md#external-references). Keep public fixtures synthetic and document provenance. An earlier forecast must be invariant to later returns. Agreement with a fixture establishes implementation parity only.
+Use [pinned tail-lib regression cases](https://github.com/maxime-filippini/tail-lib/blob/9c44c9e2e79899c5e18981a489a0e8f9fd04a3d4/tests/test_regression.py) as an independent check until this implementation is done, when Bloodstone becomes the authoritative source of results. The [external reference rules](CONVENTIONS.md#external-references) say what may be copied. Keep public fixtures synthetic and document provenance. An earlier forecast must be invariant to later returns. Agreement with a fixture establishes implementation parity only.
 
 ## 6. Run lifecycle
 

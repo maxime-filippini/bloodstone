@@ -8,7 +8,7 @@
     "check": "vp check && ./scripts/blood.sh check && ./scripts/blood.sh lint",
     "fix": "vp check --fix",
     "ready": "pnpm run check && pnpm run build && pnpm run test",
-    "test": "./scripts/blood.sh test && pnpm -r run test"
+    "test": "node fixtures/financial/check.ts && ./scripts/blood.sh test && pnpm -r run test"
   },
   "devDependencies": {
     "@types/node": "catalog:",
