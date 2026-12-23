@@ -1,0 +1,6 @@
+Package {
+    name: "cli"
+    src: "src"
+    entry: "cli.main"
+    deps: [Dep { name: "engine" }]
+}

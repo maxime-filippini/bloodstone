@@ -29,7 +29,7 @@ A developer can run this fixture offline, inspect the accepted and rejected rows
 | Proposed location | Responsibility |
 | --- | --- |
 | `packages/engine` | Pure Blood domain rules, parsing, datasets, valuation, models, backtests and encoders. No Cloudflare dependencies. |
-| `apps/replay` | Blood CLI reading and writing the same logical inputs and outputs on a local filesystem. |
+| `apps/cli` | Blood CLI, the `bloodstone` command. Reads and writes the same logical inputs and outputs on a local filesystem, for replaying a saved run or computing from supplied files. |
 | `packages/contracts` | Generated Effect Schemas, inferred TypeScript types and declared wire versions. Safe to import in a browser. |
 | `packages/bindings` | Worker-only Wasm import, memory ownership, checked exports and typed Effect errors. |
 | `packages/api` | Shared Effect HTTP endpoint declarations, response schemas and typed client. Keep credentials and platform bindings out of the client graph. |

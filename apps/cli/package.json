@@ -1,0 +1,14 @@
+{
+  "name": "@bloodstone/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "../../scripts/blood.sh build cli.main -o apps/cli/dist/bloodstone",
+    "test": "vp test run"
+  },
+  "devDependencies": {
+    "@bloodstone/engine": "workspace:*",
+    "vite-plus": "catalog:"
+  }
+}
