@@ -150,12 +150,13 @@ Later rows of the same input never change an earlier return or threshold. A new 
 
 | Source | What this repository may hold |
 | --- | --- |
-| [tail-lib](https://github.com/maxime-filippini/tail-lib/tree/9c44c9e2e79899c5e18981a489a0e8f9fd04a3d4) | The link, the pinned commit and the digest below. The repository has no licence, so do not copy its code or arrays. A test may download the file and must verify the digest. |
+| [tail-lib](https://github.com/maxime-filippini/tail-lib/tree/9c44c9e2e79899c5e18981a489a0e8f9fd04a3d4) | A copy of its saved test numbers, [`tail-lib.json`](../fixtures/financial/tail-lib.json), with its author's permission. The repository has no licence, so its code stays out. |
 | [Quarry](https://github.com/maxime-filippini/quarry) | Links only. It has no licence either. |
 | Provider data | Field names, and rows with invented values. Never a real response, even shortened or rescaled. [EODHD's terms](https://eodhd.com/financial-apis/terms-conditions) forbid personal-plan users to redistribute data. |
 | Published methods | Formulas restated in our own words, with a citation. No copied tables or text. |
 
-- The tail-lib reference is `tests/data/regression.npz`, SHA-256 `0ee3661016ee735cc38fd4e156d23f5a2429122d1dcb3cc0bf7427b05cfa1599`. It holds simulated returns, not market data. The relevant arrays are `returns.values`, `node.var.hs`, `node.var.gaussian_ewma` and `backtest.{hs,gaussian_ewma}.kupiec.*`. The Gaussian case has means of 0.0001 and −0.0002 for its two series. Its other settings are the defaults above.
+- **Bloodstone becomes the authoritative source of results once its implementation is done.** Development of tail-lib is paused. Until then its numbers are the independent check. Afterwards they stay as a historical one, and a deliberate change here is not expected to match them.
+- The copy comes from `tests/data/regression.npz`, SHA-256 `0ee3661016ee735cc38fd4e156d23f5a2429122d1dcb3cc0bf7427b05cfa1599`. It holds simulated returns, not market data. The copied arrays are `returns.dates`, `returns.values`, `node.var.hs`, `node.var.gaussian_ewma` and `backtest.{hs,gaussian_ewma}.kupiec.*`, without the backtest end dates. The Gaussian case has means of 0.0001 and −0.0002 for its two series. Its other settings are the defaults above.
 - tail-lib differs in two places that its reference data does not reach. It raises an error on zero volatility, and it does not skip missing returns.
 - Methods: Kupiec, "Techniques for Verifying the Accuracy of Risk Measurement Models", *Journal of Derivatives* 3(2), 1995. J.P. Morgan/Reuters, *RiskMetrics Technical Document*, 1996, for the variance recursion.
 

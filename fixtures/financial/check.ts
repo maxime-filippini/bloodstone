@@ -532,7 +532,33 @@ for (const model of ["historical", "ewma"] as const) {
   sameKupiec(actual, expected, `series ${model}`);
 }
 
+const tailLib = read<{
+  dates: string[];
+  series: ({ ewmaMean: number; returns: number[] } & Record<
+    "historical" | "ewma",
+    { thresholds: Maybe<number>[]; kupiec: Kupiec }
+  >)[];
+}>("tail-lib.json");
+for (const [i, s] of tailLib.series.entries()) {
+  assert.equal(s.returns.length, tailLib.dates.length, `tail-lib ${i} dates`);
+  for (const { id, ...model } of policy.models) {
+    const expected = s[id as "historical" | "ewma"];
+    const thresholds = forecast(
+      model.type === "gaussian_ewma" ? { ...model, mean: s.ewmaMean } : model,
+      s.returns,
+    );
+    sameThresholds(thresholds, expected.thresholds, `tail-lib ${i} ${id}`);
+    const compared = compare(thresholds, s.returns).exceptions.filter((e) => e !== null);
+    sameKupiec(
+      kupiec(compared.length, compared.filter(Boolean).length, model.confidence, policy),
+      expected.kupiec,
+      `tail-lib ${i} ${id}`,
+    );
+  }
+}
+
 console.log(
   `${observations.cases.length} observation, ${valuation.cases.length} valuation, ${risk.forecasts.length} forecast and ` +
-    `${risk.kupiec.length} Kupiec cases match, and ${series.rows.length} series rows.`,
+    `${risk.kupiec.length} Kupiec cases match, with ${series.rows.length} series rows and ` +
+    `${tailLib.series.length} tail-lib series.`,
 );

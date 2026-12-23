@@ -9,6 +9,7 @@ Bloodstone is a rewrite of [Quarry](https://github.com/maxime-filippini/quarry).
 ## Start here
 
 - [Product and engineering specification](docs/SPEC.md) defines the first release, interfaces and recovery rules.
+- [Financial conventions](docs/CONVENTIONS.md) hold the accepted valuation, calendar and risk rules, with worked examples.
 - [Delivery plan](docs/ROADMAP.md) lists the work that can proceed independently and the tests that bring it together.
 - [GitHub issues](https://github.com/maxime-filippini/bloodstone/issues) track implementation and blockers. [Milestones](https://github.com/maxime-filippini/bloodstone/milestones) track release outcomes.
 - [Feasibility evidence](docs/EVIDENCE.md) separates earlier local experiments from what still needs proving in Bloodstone.
@@ -35,7 +36,7 @@ pnpm run ready
 
 - `pnpm run check` checks formatting, lint and types in TypeScript, then type-checks and lints Blood. `pnpm run fix` applies the TypeScript fixes. Blood 0.0.19 has no formatter.
 - `pnpm run build` compiles the engine to `packages/engine/dist/engine.wasm`, then builds the native CLI to `apps/cli/dist/bloodstone` and packages the Worker around that module.
-- `pnpm run test` runs the Blood unit tests, then checks the build. The Wasm module must import nothing from its host and agree with the native CLI. It needs a build first.
+- `pnpm run test` recomputes the financial fixtures and runs the Blood unit tests, then checks the build. The Wasm module must import nothing from its host and agree with the native CLI. It needs a build first.
 
 Package scripts call `scripts/blood.sh` instead of `blood`. The wrapper stops if Clang or `wasm-ld` is not the pinned release. If yours are not on `PATH`, set `BLOOD_CC` and `BLOOD_WASM_LD`. TypeScript dependency versions live in the catalog in `pnpm-workspace.yaml`.
 
