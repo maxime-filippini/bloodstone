@@ -1,0 +1,23 @@
+{
+  "name": "@bloodstone/infra",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.ts",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@alchemy.run/cloudflare": "catalog:",
+    "@bloodstone/engine": "workspace:*",
+    "@effect/platform-node": "catalog:",
+    "alchemy": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@alchemy.run/cloudflare-runtime": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
+    "rolldown": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

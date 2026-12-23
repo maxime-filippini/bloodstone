@@ -1,0 +1,7 @@
+namespace engine.abi
+
+/// Wasm entry for `engine.calendar.is_date`: 1 for a real date, 0 otherwise.
+@export("is_calendar_date")
+pub fn is_calendar_date(year: u32, month: u32, day: u32) -> u32 {
+    if engine.calendar.is_date(year, month, day) { 1 } else { 0 }
+}
