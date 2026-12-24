@@ -11,6 +11,7 @@ Bloodstone is a rewrite of [Quarry](https://github.com/maxime-filippini/quarry).
 - [Product and engineering specification](docs/SPEC.md) defines the first release, interfaces and recovery rules.
 - [Financial conventions](docs/CONVENTIONS.md) hold the accepted valuation, calendar and risk rules, with worked examples.
 - [Contracts](docs/CONTRACTS.md) explain the records shared by Blood and TypeScript, and how to change one.
+- [Columnar package](docs/COLUMNAR.md) records the Arrow-layout package, Parquet reader decisions and row-vs-columnar benchmarks.
 - [Staging](docs/STAGING.md) covers its setup, access rules, secrets and teardown.
 - [Delivery plan](docs/ROADMAP.md) lists the work that can proceed independently and the tests that bring it together.
 - [GitHub issues](https://github.com/maxime-filippini/bloodstone/issues) track implementation and blockers. [Milestones](https://github.com/maxime-filippini/bloodstone/milestones) track release outcomes.
