@@ -19,7 +19,7 @@ priv fn judged(kind: str, document: [u8], as_of: std.time.Date) -> str {
     try {
         match kind {
             "prices" => verdicts(prices(document, as_of)?)
-            "fx" => verdicts(rates(document, as_of)?)
+            "fx_rates" => verdicts(fx_rates(document, as_of)?)
             "splits" => verdicts(splits(document, as_of)?)
             _ => "unknown kind"
         }
@@ -43,7 +43,7 @@ priv fn request(series: str, as_of: str) -> str {
 }
 
 priv fn series_json(kind: str) -> str {
-    if kind == "fx" { r#"{"_tag":"fx","base":"EUR","quote":"USD"}"# } else { "{\"_tag\":\"$kind\",\"asset\":\"ALFA\"}" }
+    if kind == "fx_rates" { r#"{"_tag":"fx_rates","base":"EUR","quote":"USD"}"# } else { "{\"_tag\":\"$kind\",\"asset\":\"ALFA\"}" }
 }
 
 /// The lines that `run` writes.
@@ -90,8 +90,8 @@ test "accepted prices keep their values and their nulls, in date order" {
 
 test "a rate is the close, never its reciprocal, and the pair is the one requested" {
     let body = r#"[{"date":"2024-03-04","close":1.25}]"#
-    assert rates(body, day("2024-03-08")?)?.rows[0].rate == 1.25
-    let lines = lines_of(request(series_json("fx"), "2024-03-08"), body)?
+    assert fx_rates(body, day("2024-03-08")?)?.rows[0].rate == 1.25
+    let lines = lines_of(request(series_json("fx_rates"), "2024-03-08"), body)?
     assert lines[1].contains(r#""base":"EUR","quote":"USD","rows":[{"date":"2024-03-04","rate":1.25}]"#)
 }
 
@@ -108,7 +108,7 @@ priv fn single(kind: str, fields: str) -> str fails { std.Malformed } {
 test "each value that is not the number a field needs is refused with its own reason" {
     for x in ["0", "-1", "\"100\"", "true", "[1]", "{}", "1e999", "-1e999", "1e-999"] {
         assert single("prices", ",\"close\":$x")? == " | 0 invalid_close | 0 after"
-        assert single("fx", ",\"close\":$x")? == " | 0 invalid_close | 0 after"
+        assert single("fx_rates", ",\"close\":$x")? == " | 0 invalid_close | 0 after"
         assert single("prices", ",\"close\":1,\"adjusted_close\":$x")? == " | 0 invalid_field | 0 after"
     }
     for x in ["-1", "\"100\"", "true", "1e999"] {
@@ -152,16 +152,16 @@ test "rows of one date agree when their canonical values do" {
     let same = r#"[{"date":"2024-03-04","close":1.0,"open":null,"note":"a"},{"date":"2024-03-04","close":1}]"#
     assert judged_on("prices", same)? == "0 | 1 duplicate_date | 0 after"
     let fx = r#"[{"date":"2024-03-04","close":1,"open":3},{"date":"2024-03-04","close":1,"open":4}]"#
-    assert judged_on("fx", fx)? == "0 | 1 duplicate_date | 0 after"
+    assert judged_on("fx_rates", fx)? == "0 | 1 duplicate_date | 0 after"
     let splits = r#"[{"date":"2024-03-04","split":"2/1"},{"date":"2024-03-04","split":"4/2"}]"#
     assert judged_on("splits", splits)? == "0 | 1 duplicate_date | 0 after"
 }
 
 test "one conflicting row removes every row of its date, and an invalid one removes only itself" {
     let conflict = r#"[{"date":"2024-03-04","close":1},{"date":"2024-03-05","close":1},{"date":"2024-03-04","close":1},{"date":"2024-03-04","close":2}]"#
-    assert judged_on("fx", conflict)? == "1 | 0 conflicting_date, 2 conflicting_date, 3 conflicting_date | 0 after"
+    assert judged_on("fx_rates", conflict)? == "1 | 0 conflicting_date, 2 conflicting_date, 3 conflicting_date | 0 after"
     let invalid = r#"[{"date":"2024-03-04","close":1},{"date":"2024-03-04","close":-1}]"#
-    assert judged_on("fx", invalid)? == "0 | 1 invalid_close | 0 after"
+    assert judged_on("fx_rates", invalid)? == "0 | 1 invalid_close | 0 after"
 }
 
 test "rows after the cutoff are set aside before any other check" {
@@ -184,7 +184,7 @@ test "a document that cannot be read has no verdict on any row" {
 }
 
 test "an empty list fails prices and rates, and is normal for splits" {
-    for kind in ["prices", "fx"] {
+    for kind in ["prices", "fx_rates"] {
         let lines = lines_of(request(series_json(kind), "2024-03-08"), "[]")?
         assert lines.len() == 1 && lines[0].contains("no_usable_observations")
     }
@@ -212,6 +212,6 @@ test "the size of a document and of its report are bounded" {
 test "a request that is not understood is refused before the document is read" {
     let unread = (try run("{}", "[]")).err()
     assert unread is .Some(.Unreadable { .. })
-    let other_policy = request(series_json("fx"), "2024-03-08").replace("\"policy\":1", "\"policy\":2")
+    let other_policy = request(series_json("fx_rates"), "2024-03-08").replace("\"policy\":1", "\"policy\":2")
     assert (try run(other_policy, "[]")).err() is .Some(.UnknownPolicy { found: 2 })
 }

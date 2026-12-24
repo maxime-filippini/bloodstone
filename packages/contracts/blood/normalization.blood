@@ -27,7 +27,7 @@ pub enum Provider { Eodhd }
 pub enum Series {
     Prices { asset: Name }
     /// One unit of `base` buys the rate in `quote`.
-    Fx { base: Currency, quote: Currency }
+    FxRates { base: Currency, quote: Currency }
     Splits { asset: Name }
 }
 
@@ -117,7 +117,7 @@ pub struct CanonicalRows {
 pub enum Observations {
     Prices { asset: Name, rows: Vec<PriceRow> }
     /// One unit of `base` buys `rate` units of `quote`.
-    Fx { base: Currency, quote: Currency, rows: Vec<RateRow> }
+    FxRates { base: Currency, quote: Currency, rows: Vec<FxRateRow> }
     Splits { asset: Name, rows: Vec<SplitRow> }
 }
 
@@ -134,7 +134,7 @@ pub struct PriceRow {
 }
 
 @derive(Wire)
-pub struct RateRow {
+pub struct FxRateRow {
     pub date: CalendarDate
     pub rate: PositiveFinite
 }

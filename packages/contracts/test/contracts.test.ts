@@ -101,7 +101,7 @@ const value = (quantile: unknown) => ({
     forecasts: [{ model: historical, forecasts: [{ ...forecasts[0], quantile }] }],
   },
 });
-const pair = { _tag: "fx", base: "EUR", quote: "USD" };
+const pair = { _tag: "fx_rates", base: "EUR", quote: "USD" };
 const request = {
   version: 1,
   policy: 1,

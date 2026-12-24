@@ -25,7 +25,7 @@ pub fn prices(document: [u8], as_of: std.time.Date) -> Normalized<engine.canonic
 }
 
 /// The rate is the close. Its direction is the pair that was requested, which the document does not state.
-pub fn rates(document: [u8], as_of: std.time.Date) -> Normalized<engine.canonical.Rate> fails { contracts.DocumentProblem } {
+pub fn fx_rates(document: [u8], as_of: std.time.Date) -> Normalized<engine.canonical.FxRate> fails { contracts.DocumentProblem } {
     observations(document, as_of)?
 }
 
@@ -62,11 +62,11 @@ impl Observation for engine.canonical.Price {
     }
 }
 
-impl Observation for engine.canonical.Rate {
-    fn read(row: std.json.Cursor, date: std.time.Date) -> engine.canonical.Rate fails { contracts.RejectionReason } {
-        engine.canonical.Rate { date, rate: close(row)? }
+impl Observation for engine.canonical.FxRate {
+    fn read(row: std.json.Cursor, date: std.time.Date) -> engine.canonical.FxRate fails { contracts.RejectionReason } {
+        engine.canonical.FxRate { date, rate: close(row)? }
     }
-    fn agrees(a: engine.canonical.Rate, b: engine.canonical.Rate) -> bool { a.rate == b.rate }
+    fn agrees(a: engine.canonical.FxRate, b: engine.canonical.FxRate) -> bool { a.rate == b.rate }
 }
 
 impl Observation for engine.canonical.Split {

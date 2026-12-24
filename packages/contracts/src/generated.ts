@@ -141,7 +141,7 @@ export const Series = Schema.TaggedUnion({
     asset: Schema.String.check(Schema.isNonEmpty()),
   },
   /** One unit of `base` buys the rate in `quote`. */
-  fx: {
+  fx_rates: {
     base: Schema.String.check(Checks.isCurrency),
     quote: Schema.String.check(Checks.isCurrency),
   },
@@ -253,11 +253,11 @@ export const PriceRow = Schema.Struct({
 }).annotate({ identifier: "PriceRow" });
 export type PriceRow = typeof PriceRow.Type;
 
-export const RateRow = Schema.Struct({
+export const FxRateRow = Schema.Struct({
   date: Schema.String.check(Checks.isCalendarDate),
   rate: Schema.Finite.check(Schema.isGreaterThan(0.0), Schema.isLessThanOrEqualTo(1.7976931348623157e308)),
-}).annotate({ identifier: "RateRow" });
-export type RateRow = typeof RateRow.Type;
+}).annotate({ identifier: "FxRateRow" });
+export type FxRateRow = typeof FxRateRow.Type;
 
 export const SplitRow = Schema.Struct({
   /** The ex-date. */
@@ -273,10 +273,10 @@ export const Observations = Schema.TaggedUnion({
     rows: Schema.Array(PriceRow),
   },
   /** One unit of `base` buys `rate` units of `quote`. */
-  fx: {
+  fx_rates: {
     base: Schema.String.check(Checks.isCurrency),
     quote: Schema.String.check(Checks.isCurrency),
-    rows: Schema.Array(RateRow),
+    rows: Schema.Array(FxRateRow),
   },
   splits: {
     asset: Schema.String.check(Schema.isNonEmpty()),

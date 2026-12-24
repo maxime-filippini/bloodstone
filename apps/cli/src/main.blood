@@ -24,8 +24,7 @@ priv fn is_date(year: str, month: str, day: str) -> u8 needs { std.sys.Stdio } f
 /// Writes the bytes that `engine.normalize.run` gives for a provider document on standard input.
 /// Exit status: 0, even for a document that fails, which the report says. 2 for a bad request.
 priv fn normalize(request: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let document = std.bytes.Bytes.new()
-    while std.sys.Stdio.read_in(mut document)? > 0 {}
+    let document = read_stdin()?
     let output = engine.normalize.run(request, document) catch {
         engine.normalize.BadRequest.Unreadable { offset } => {
             std.sys.Stdio.eprintln("the request is not a NormalizationRequest, at byte $offset")
@@ -38,6 +37,14 @@ priv fn normalize(request: str) -> u8 needs { std.sys.Stdio } fails { std.sys.Io
     }
     std.sys.Stdio.write_out(output)?
     0
+}
+
+/// Everything on standard input, up to its end.
+priv fn read_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    // Each read appends one chunk to `input` and gives its length, which is 0 at the end.
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    input
 }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
