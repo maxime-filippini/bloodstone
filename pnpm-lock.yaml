@@ -249,6 +249,15 @@ importers:
       '@alchemy.run/cloudflare':
         specifier: 'catalog:'
         version: 2.0.0-beta.88(@cloudflare/workers-types@5.20261117.1)(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@types/node@24.19.5)(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@24.19.5)(yaml@2.9.1))(alchemy@2.0.0-beta.88(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@24.19.5)(yaml@2.9.1))(effect@4.2.1)(ws@8.23.4))(effect@4.2.1)
+      '@bloodstone/api':
+        specifier: workspace:*
+        version: link:../packages/api
+      '@bloodstone/catalog':
+        specifier: workspace:*
+        version: link:../packages/catalog
+      '@bloodstone/contracts':
+        specifier: workspace:*
+        version: link:../packages/contracts
       '@bloodstone/engine':
         specifier: workspace:*
         version: link:../packages/engine
@@ -280,6 +289,35 @@ importers:
       rolldown:
         specifier: 'catalog:'
         version: 1.2.16
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.11.1(@types/node@24.19.5)(@vitest/ui@5.1.2)(yaml@2.9.1)
+
+  packages/api:
+    dependencies:
+      '@bloodstone/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
+    devDependencies:
+      rolldown:
+        specifier: 'catalog:'
+        version: 1.2.16
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.11.1(@types/node@24.19.5)(@vitest/ui@5.1.2)(yaml@2.9.1)
+
+  packages/catalog:
+    dependencies:
+      '@bloodstone/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
+    devDependencies:
       vite-plus:
         specifier: 'catalog:'
         version: 1.11.1(@types/node@24.19.5)(@vitest/ui@5.1.2)(yaml@2.9.1)

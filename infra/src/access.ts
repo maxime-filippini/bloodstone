@@ -1,5 +1,6 @@
 // Who sent a request, proven from the token Cloudflare Access adds to it. The Worker checks the
 // token itself, so a request that reaches it without passing Access is still refused.
+import { Forbidden, Unauthenticated } from "@bloodstone/api";
 import { Effect, Schema } from "effect";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
@@ -17,12 +18,6 @@ export const AccessSettings = Schema.Struct({
   readerClientId: Schema.NonEmptyString,
 });
 export type AccessSettings = typeof AccessSettings.Type;
-
-/** No valid token. */
-export class Unauthenticated extends Schema.TaggedError<Unauthenticated>()("Unauthenticated", {}) {}
-
-/** A valid token whose identity has no role, or a role that is too weak. */
-export class Forbidden extends Schema.TaggedError<Forbidden>()("Forbidden", {}) {}
 
 export const tokenHeader = "cf-access-jwt-assertion";
 

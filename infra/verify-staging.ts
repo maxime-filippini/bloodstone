@@ -3,7 +3,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
-import { Config, Console, Effect, FileSystem, Layer, Redacted, Schedule, Schema } from "effect";
+import { Config, Console, Effect, FileSystem, Layer, Schedule, Schema } from "effect";
 import {
   FetchHttpClient,
   HttpClient,
@@ -11,17 +11,10 @@ import {
   HttpClientResponse,
   type HttpMethod,
 } from "effect/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
-
-/** `reason` is printed, so it must not hold an address, identifier or credential. */
-class CheckFailed extends Schema.TaggedError<CheckFailed>()("CheckFailed", {
-  reason: Schema.String,
-}) {}
+import { CheckFailed, profile, readState, tokenHeaders } from "./staging-state.ts";
 
 /** An edge server that does not serve the Worker yet. */
 class NotServedYet extends Schema.TaggedError<NotServedYet>()("NotServedYet", {}) {}
-
-const profile = "bloodstone-staging";
 
 const Credentials = Schema.Struct({
   values: Schema.Struct({
@@ -41,43 +34,6 @@ const readCredentials = Effect.gen(function* () {
   Effect.mapError(() => new CheckFailed({ reason: `Could not read the ${profile} profile.` })),
 );
 
-const resource = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
-  Schema.Struct({ attr: Schema.Struct(fields) });
-
-const ServiceToken = resource({
-  clientId: Schema.String,
-  clientSecret: Schema.Struct({ __redacted__: Schema.RedactedFromValue(Schema.String) }),
-});
-
-const State = Schema.Struct({
-  "Bloodstone/staging/Service": resource({ url: Schema.String, workerName: Schema.String }),
-  "Bloodstone/staging/Artifacts": resource({ bucketName: Schema.String }),
-  "Bloodstone/staging/Database": resource({ databaseId: Schema.String }),
-  "Bloodstone/staging/Probe": resource({ workflowName: Schema.String }),
-  "Bloodstone/staging/ReaderToken": ServiceToken,
-  "Bloodstone/staging/AdminToken": ServiceToken,
-});
-
-/** Only the state store has the service tokens' secrets. They stay in this process's memory. */
-const readState = Effect.gen(function* () {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const text = yield* spawner.string(
-    ChildProcess.make(
-      "alchemy",
-      ["state", "read", "Bloodstone/staging", "--recursive", "--reveal", "--no-input"].concat(
-        ["--profile", profile],
-        ["--env-file", ".env.staging"],
-      ),
-      { cwd: import.meta.dirname, stdin: "ignore", stderr: "ignore" },
-    ),
-  );
-  return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(State))(text);
-}).pipe(
-  Effect.mapError(
-    () => new CheckFailed({ reason: "Could not read staging's state. Deploy it first." }),
-  ),
-);
-
 /** Decodes the body of a response with the expected status. */
 const expectBody = <S extends Schema.Constraint>(status: number, schema: S) =>
   Effect.fnUntraced(function* (response: HttpClientResponse.HttpClientResponse) {
@@ -93,7 +49,7 @@ const expectBlocked = ({ status }: HttpClientResponse.HttpClientResponse) =>
     ? Effect.succeed(true)
     : Effect.fail(new CheckFailed({ reason: `answered ${status}` }));
 
-const Refusal = Schema.Struct({ error: Schema.String });
+const Refusal = Schema.Struct({ _tag: Schema.String });
 const Health = Schema.Struct({ stage: Schema.String, role: Schema.String });
 const StartedProbe = Schema.Struct({ id: Schema.String });
 const ProbeStatus = Schema.Struct({
@@ -124,10 +80,6 @@ const makeChecks = Effect.gen(function* () {
   const { databaseId } = state["Bloodstone/staging/Database"].attr;
   const { workflowName } = state["Bloodstone/staging/Probe"].attr;
 
-  const tokenHeaders = ({ attr }: typeof ServiceToken.Type) => ({
-    "cf-access-client-id": attr.clientId,
-    "cf-access-client-secret": Redacted.value(attr.clientSecret.__redacted__),
-  });
   const reader = tokenHeaders(state["Bloodstone/staging/ReaderToken"]);
   const admin = tokenHeaders(state["Bloodstone/staging/AdminToken"]);
 
@@ -190,7 +142,7 @@ const makeChecks = Effect.gen(function* () {
     ),
     "reader: cannot start a probe": call("POST", "/probes", reader).pipe(
       Effect.flatMap(expectBody(403, Refusal)),
-      Effect.map(({ error }) => error === "Forbidden"),
+      Effect.map(({ _tag }) => _tag === "Forbidden"),
     ),
     "admin: probe writes and reads the bucket and queries the database": Effect.gen(function* () {
       const started = yield* call("POST", "/probes", admin);

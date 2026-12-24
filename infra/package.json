@@ -9,10 +9,14 @@
     "staging:plan": "ALCHEMY_TELEMETRY_DISABLED=1 alchemy plan --stage staging --profile bloodstone-staging --env-file .env.staging",
     "staging:deploy": "ALCHEMY_TELEMETRY_DISABLED=1 alchemy deploy --stage staging --profile bloodstone-staging --env-file .env.staging",
     "staging:verify": "ALCHEMY_TELEMETRY_DISABLED=1 node verify-staging.ts",
+    "staging:seed": "ALCHEMY_TELEMETRY_DISABLED=1 node seed-staging.ts",
     "staging:destroy": "ALCHEMY_TELEMETRY_DISABLED=1 alchemy destroy --stage staging --profile bloodstone-staging --env-file .env.staging"
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "catalog:",
+    "@bloodstone/api": "workspace:*",
+    "@bloodstone/catalog": "workspace:*",
+    "@bloodstone/contracts": "workspace:*",
     "@bloodstone/engine": "workspace:*",
     "@effect/platform-node": "catalog:",
     "alchemy": "catalog:",
