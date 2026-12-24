@@ -1,0 +1,112 @@
+/// Page decompression (`UNCOMPRESSED`, raw `SNAPPY`, `ZSTD`, `GZIP`), zero unsafe, zero host I/O.
+namespace columnar.parquet
+
+/// Decompresses a raw Snappy block into `out`, verifying exact output length `expected_len`.
+@overflow(wrap)
+priv fn decompress_snappy(src: [u8], expected_len: u64, mut out: Vec<u8>) fails { Error } {
+    out.clear()
+    if expected_len > MAX_PAGE_BYTES { fail Error.SizeLimit }
+    let slen = src.len()
+    let p: u64 = 0
+    // Read uncompressed length varint.
+    let declared: u64 = 0
+    let shift: u64 = 0
+    let done = false
+    while p < slen && shift <= 28 {
+        let b = src[p]
+        p += 1
+        declared = declared | ((b & 0x7f).to_u64() << shift)
+        if (b & 0x80) == 0 { done = true; break }
+        shift += 7
+    }
+    if !done || declared != expected_len { fail Error.BadCompression }
+    out.reserve(expected_len)
+    while p < slen {
+        let tag = src[p]
+        p += 1
+        let kind = tag & 3
+        if kind == 0 {
+            let code = (tag >> 2).to_u64()
+            let lit_len: u64 = if code < 60 {
+                code + 1
+            } else {
+                let extra = code - 59
+                if extra > slen - p { fail Error.BadCompression }
+                let n: u64 = if extra == 1 {
+                    src[p].to_u64()
+                } else if extra == 2 {
+                    std.bytes.load_u16_le(src, p).to_u64()
+                } else if extra == 3 {
+                    std.bytes.load_u24_le(src, p).to_u64()
+                } else {
+                    std.bytes.load_u32_le(src, p).to_u64()
+                }
+                p += extra
+                n + 1
+            }
+            if lit_len > slen - p || lit_len > expected_len - out.len() { fail Error.BadCompression }
+            for i in 0..lit_len { out.push(src[p + i]) }
+            p += lit_len
+        } else {
+            let copy_len: u64 = 0
+            let offset: u64 = 0
+            if kind == 1 {
+                if p >= slen { fail Error.BadCompression }
+                copy_len = ((tag >> 2) & 7).to_u64() + 4
+                offset = ((tag & 0xe0).to_u64() << 3) | src[p].to_u64()
+                p += 1
+            } else if kind == 2 {
+                if slen - p < 2 { fail Error.BadCompression }
+                copy_len = (tag >> 2).to_u64() + 1
+                offset = std.bytes.load_u16_le(src, p).to_u64()
+                p += 2
+            } else {
+                if slen - p < 4 { fail Error.BadCompression }
+                copy_len = (tag >> 2).to_u64() + 1
+                offset = std.bytes.load_u32_le(src, p).to_u64()
+                p += 4
+            }
+            if offset == 0 || offset > out.len() || copy_len > expected_len - out.len() {
+                fail Error.BadCompression
+            }
+            let src_start = out.len() - offset
+            for i in 0..copy_len {
+                out.push(out[src_start + i])
+            }
+        }
+    }
+    if out.len() != expected_len { fail Error.BadCompression }
+}
+
+/// Decompresses `src` into `out` according to `codec`, verifying exact length `expected_len`.
+priv fn decompress_into(
+    codec: CompressionCodec, src: [u8], expected_len: u64
+    mut zstd_scratch: std.compress.zstd.DecompressScratch, mut out: Vec<u8>
+) fails { Error } {
+    errdefer out.clear()
+    if expected_len > MAX_PAGE_BYTES { fail Error.SizeLimit }
+    match codec {
+        .Uncompressed => {
+            out.clear()
+            if src.len() != expected_len { fail Error.InvalidPage }
+            out.reserve(expected_len)
+            for b in src { out.push(b) }
+        }
+        .Snappy => decompress_snappy(src, expected_len, mut out)?
+        .Zstd => {
+            out.clear()
+            let got = std.compress.zstd.decompress_with_scratch_into(src, expected_len, mut zstd_scratch, mut out) catch {
+                _ => fail Error.BadCompression
+            }
+            if got != expected_len { fail Error.BadCompression }
+        }
+        .Gzip => {
+            out.clear()
+            let got = std.compress.gzip.decompress_into(src, expected_len, mut out) catch {
+                _ => fail Error.BadCompression
+            }
+            if got != expected_len { fail Error.BadCompression }
+        }
+        other => fail Error.UnsupportedCodec { code: codec_code(other) }
+    }
+}

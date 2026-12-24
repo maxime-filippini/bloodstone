@@ -1,0 +1,182 @@
+/// Parquet level and value decoders: RLE / Bit-Packed hybrid, legacy BIT_PACKED,
+/// DELTA_BINARY_PACKED, and DELTA_LENGTH_BYTE_ARRAY.
+namespace columnar.parquet
+
+/// Decodes `count` unsigned integers of width `bit_width` (0..=32) from an RLE/Bit-Packed hybrid
+/// stream `src`, appending them to `out`. Returns the number of bytes consumed from `src`.
+@overflow(wrap)
+priv fn decode_rle_hybrid(src: [u8], bit_width: u32, count: u64, mut out: Vec<u32>) -> u64 fails { Error } {
+    if bit_width > 32 { fail Error.InvalidPage }
+    if count == 0 { return 0 }
+    if bit_width == 0 {
+        out.reserve(count)
+        for _ in 0..count { out.push(0) }
+        return 0
+    }
+    let bw = bit_width.to_u64()
+    let byte_width: u64 = (bw + 7) >> 3
+    let mask: u64 = if bw == 32 { 0xffffffff } else { (1u64 << bw) - 1 }
+    let pos: u64 = 0
+    let remaining = count
+    out.reserve(count)
+    while remaining > 0 {
+        let cur = cursor(pos, src.len())
+        let header = read_uvarint(src, mut cur)?
+        pos = cur.pos
+        if (header & 1) == 0 {
+            let run = header >> 1
+            if run == 0 || byte_width > src.len() - pos { fail Error.InvalidPage }
+            let val: u32 = 0
+            for b in 0..byte_width {
+                val = val | (src[pos + b].to_u32() << (b * 8).to_u32())
+            }
+            pos += byte_width
+            let take = if run < remaining { run } else { remaining }
+            for _ in 0..take { out.push(val) }
+            remaining -= take
+        } else {
+            let groups = header >> 1
+            if groups == 0 { fail Error.InvalidPage }
+            let packed_bytes = groups * bw
+            if packed_bytes > src.len() - pos { fail Error.InvalidPage }
+            let total_vals = groups * 8
+            let take = if total_vals < remaining { total_vals } else { remaining }
+            let bit_pos: u64 = 0
+            for _ in 0..take {
+                let byte_idx = pos + (bit_pos >> 3)
+                let bit_off = bit_pos & 7
+                // Read up to 5 bytes so any 32-bit value at bit_off <= 7 fits in a u64.
+                let acc: u64 = 0
+                let avail = src.len() - byte_idx
+                let nbytes: u64 = if avail < 5 { avail } else { 5 }
+                for k in 0..nbytes {
+                    acc = acc | (src[byte_idx + k].to_u64() << (k * 8))
+                }
+                let v = ((acc >> bit_off) & mask).to_u32()
+                out.push(v)
+                bit_pos += bw
+            }
+            pos += packed_bytes
+            remaining -= take
+        }
+    }
+    pos
+}
+
+/// Decodes `count` definition levels (max def level = 1) into `levels` (`0` = null, `1` = valid).
+/// Returns `(bytes_consumed, non_null_count)`.
+@overflow(wrap)
+priv fn decode_def_levels(
+    src: [u8], encoding: Encoding, count: u64, length_prefixed: bool, mut levels: Vec<u32>
+) -> (u64, u64) fails { Error } {
+    levels.clear()
+    if count == 0 { return (0, 0) }
+    let consumed: u64 = 0
+    if encoding == .Rle {
+        if length_prefixed {
+            if src.len() < 4 { fail Error.Truncated }
+            let byte_len = std.bytes.load_u32_le(src, 0).to_u64()
+            if byte_len > src.len() - 4 { fail Error.Truncated }
+            let _ = decode_rle_hybrid(src[4..4 + byte_len], 1, count, mut levels)?
+            consumed = 4 + byte_len
+        } else {
+            let _ = decode_rle_hybrid(src, 1, count, mut levels)?
+            consumed = src.len()
+        }
+    } else if encoding == .BitPacked {
+        let byte_len = columnar.bit_bytes(count)
+        if byte_len > src.len() { fail Error.Truncated }
+        levels.reserve(count)
+        for i in 0..count {
+            // Legacy BIT_PACKED stores 1-bit levels MSB-first.
+            let b = src[i >> 3]
+            let bit = (b >> (7 - (i & 7)).to_u8()) & 1
+            levels.push(bit.to_u32())
+        }
+        consumed = byte_len
+    } else {
+        fail Error.UnsupportedEncoding { code: encoding_code(encoding) }
+    }
+    let non_null: u64 = 0
+    for lv in levels {
+        if lv > 1 { fail Error.InvalidPage }
+        if lv == 1 { non_null += 1 }
+    }
+    (consumed, non_null)
+}
+
+/// Decodes a `DELTA_BINARY_PACKED` integer stream into `out` (`i64` values, also used for `i32`).
+/// Returns the number of bytes consumed from `src`.
+@overflow(wrap)
+priv fn decode_delta_binary_packed(src: [u8], expected_count: u64, mut out: Vec<i64>) -> u64 fails { Error } {
+    out.clear()
+    if expected_count == 0 { return 0 }
+    let cur = cursor(0, src.len())
+    let block_size = read_uvarint(src, mut cur)?
+    let miniblocks_per_block = read_uvarint(src, mut cur)?
+    let total_count = read_uvarint(src, mut cur)?
+    let first_value = read_i64(src, mut cur)?
+    if total_count != expected_count { fail Error.InvalidPage }
+    if block_size == 0 || miniblocks_per_block == 0 || (block_size % miniblocks_per_block) != 0 {
+        fail Error.InvalidPage
+    }
+    let vals_per_mini = block_size / miniblocks_per_block
+    if (vals_per_mini & 7) != 0 { fail Error.InvalidPage }
+    out.reserve(total_count)
+    let current = first_value
+    out.push(current)
+    let pos = cur.pos
+    while out.len() < total_count {
+        let bcur = cursor(pos, src.len())
+        let min_delta = read_i64(src, mut bcur)?
+        pos = bcur.pos
+        if miniblocks_per_block > src.len() - pos { fail Error.Truncated }
+        let widths_start = pos
+        pos += miniblocks_per_block
+        for mi in 0..miniblocks_per_block {
+            if out.len() >= total_count { break }
+            let bw = src[widths_start + mi].to_u64()
+            if bw > 64 { fail Error.InvalidPage }
+            let mini_bytes = (vals_per_mini * bw) >> 3
+            if mini_bytes > src.len() - pos { fail Error.Truncated }
+            let rem = total_count - out.len()
+            let take = if vals_per_mini < rem { vals_per_mini } else { rem }
+            if bw == 0 {
+                for _ in 0..take {
+                    current = current + min_delta
+                    out.push(current)
+                }
+            } else {
+                let bit_pos: u64 = 0
+                for _ in 0..take {
+                    let delta_u = read_unpacked_bits(src, pos, bit_pos, bw)
+                    bit_pos += bw
+                    current = current + min_delta + delta_u.to_i64()
+                    out.push(current)
+                }
+            }
+            pos += mini_bytes
+        }
+    }
+    pos
+}
+
+/// Reads `bw` (1..=64) LSB-first bits starting at `base_byte` + `bit_pos` bits.
+@inline(always)
+@overflow(wrap)
+priv fn read_unpacked_bits(src: [u8], base_byte: u64, bit_pos: u64, bw: u64) -> u64 {
+    let byte_idx = base_byte + (bit_pos >> 3)
+    let bit_off = bit_pos & 7
+    let lo_avail = src.len() - byte_idx
+    let lo_bytes: u64 = if lo_avail < 8 { lo_avail } else { 8 }
+    let lo: u64 = 0
+    for k in 0..lo_bytes {
+        lo = lo | (src[byte_idx + k].to_u64() << (k * 8))
+    }
+    let val = lo >> bit_off
+    if bit_off + bw > 64 && byte_idx + 8 < src.len() {
+        let hi = src[byte_idx + 8].to_u64()
+        val = val | (hi << (64 - bit_off))
+    }
+    if bw == 64 { val } else { val & ((1u64 << bw) - 1) }
+}

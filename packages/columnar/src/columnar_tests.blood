@@ -1,0 +1,125 @@
+namespace columnar
+
+test "validity all-valid allocates no bitmap" {
+    let v = Validity.all_valid(100)
+    assert v.len() == 100
+    assert v.null_count() == 0
+    assert v.valid_count() == 100
+    assert !v.has_nulls()
+    assert !v.has_bitmap()
+    assert v.bitmap().is_empty()
+    assert v.is_valid(0)
+    assert v.is_valid(99)
+}
+
+test "validity builder stays lazy until the first null" {
+    let b1 = ValidityBuilder.new()
+    b1.push_n_valid(70)
+    let v1 = b1.finish()
+    assert !v1.has_bitmap()
+    assert v1.null_count() == 0
+
+    let b2 = ValidityBuilder.new()
+    b2.push_n_valid(10)
+    b2.push_null()
+    b2.push_valid()
+    b2.push_n_null(3)
+    b2.push_n_valid(15)
+    let v2 = b2.finish()
+    assert v2.len() == 30
+    assert v2.null_count() == 4
+    assert v2.valid_count() == 26
+    assert v2.is_valid(0)
+    assert v2.is_valid(9)
+    assert v2.is_null(10)
+    assert v2.is_valid(11)
+    assert v2.is_null(12)
+    assert v2.is_null(14)
+    assert v2.is_valid(15)
+    assert v2.is_valid(29)
+}
+
+test "validity slice handles unaligned bit offsets and drops bitmap when all valid" {
+    let b = ValidityBuilder.new()
+    for i in 0u64..100 {
+        if i == 3 || i == 70 { b.push_null() } else { b.push_valid() }
+    }
+    let v = b.finish()
+    let middle = v.slice(4, 66)?
+    assert middle.len() == 66
+    assert middle.null_count() == 0
+    assert !middle.has_bitmap()
+
+    let across = v.slice(1, 72)?
+    assert across.len() == 72
+    assert across.null_count() == 2
+    assert across.is_null(2)
+    assert across.is_null(69)
+    assert across.is_valid(0)
+    assert across.is_valid(71)
+}
+
+test "date and float64 columns with nulls and slices" {
+    let db = DateBuilder.with_capacity(4)
+    db.push_date(std.time.Date { year: 1969, month: 12, day: 31 })
+    db.push_null()
+    db.push(0)
+    db.push_date(std.time.Date { year: 2026, month: 12, day: 24 })
+    let dates = db.finish()
+    assert dates.len() == 4
+    assert dates.null_count() == 1
+    assert dates.day(0) == .Some(-1)
+    assert dates.day(1) == .None
+    assert dates.day(2) == .Some(0)
+    assert dates.date(2) is .Some(d) && d.year == 1970 && d.month == 1 && d.day == 1
+
+    let fb = Float64Builder.with_capacity(4)
+    fb.push(-0.025)
+    fb.push_null()
+    fb.push(0.0125)
+    fb.push(0.0)
+    let returns = fb.finish()
+    assert returns.len() == 4
+    assert returns.null_count() == 1
+    assert returns.get(0) == .Some(-0.025)
+    assert returns.get(1) == .None
+    assert returns.get(2) == .Some(0.0125)
+    let sub = returns.slice(2, 2)?
+    assert sub.len() == 2
+    assert sub.null_count() == 0
+    assert !sub.validity().has_bitmap()
+}
+
+test "bool, int64, int32 and text columns in a table" {
+    let bb = BoolBuilder.new()
+    bb.push(true)
+    bb.push_null()
+    bb.push(false)
+    let bools = bb.finish()
+    assert bools.get(0) == .Some(true)
+    assert bools.get(1) == .None
+    assert bools.get(2) == .Some(false)
+
+    let tb = TextBuilder.new()
+    tb.push("alpha")?
+    tb.push_null()
+    tb.push("caf\u{00e9}")?
+    let texts = tb.finish()
+    assert texts.get(0) == .Some("alpha")
+    assert texts.get(1) == .None
+    assert texts.get(2) == .Some("caf\u{00e9}")
+    let tsub = texts.slice(1, 2)?
+    assert tsub.get(0) == .None
+    assert tsub.get(1) == .Some("caf\u{00e9}")
+
+    let cols: Vec<NamedColumn> = []
+    cols.push(NamedColumn { name: "flag", column: .Bool(move bools) })
+    cols.push(NamedColumn { name: "label", column: .Text(move texts) })
+    let table = Table.new(3, move cols)?
+    assert table.rows() == 3
+    assert table.num_columns() == 2
+    let t = table.texts("label")?
+    assert t.get(0) == .Some("alpha")
+    let wrong = try table.f64s("label")
+    assert wrong is .Err(.TypeMismatch { expected: .Float64, actual: .Text })
+}

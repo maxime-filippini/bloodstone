@@ -1,0 +1,756 @@
+/// Strongly typed columns with Arrow memory layout (contiguous values + optional LSB-first
+/// validity bitmap), plus a heterogeneous `Column` sum type and `Table` container.
+namespace columnar
+
+// ---------------------------------------------------------------------------
+// DateColumn (days since 1970-01-01, Arrow Date32)
+// ---------------------------------------------------------------------------
+
+/// Contiguous `i32` days since 1970-01-01 with an optional LSB-first validity bitmap.
+@derive(Eq)
+pub struct DateColumn {
+    priv values: Vec<i32>
+    priv validity: Validity
+}
+
+pub fn DateColumn.new() -> DateColumn {
+    DateColumn { values: [], validity: Validity.all_valid(0) }
+}
+
+pub fn DateColumn.from_days(move days: Vec<i32>) -> DateColumn {
+    let n = days.len()
+    DateColumn { values: move days, validity: Validity.all_valid(n) }
+}
+
+pub fn DateColumn.from_parts(move days: Vec<i32>, move validity: Validity) -> DateColumn fails { Error } {
+    if days.len() != validity.len() { fail Error.LengthMismatch }
+    DateColumn { values: move days, validity: move validity }
+}
+
+@inline(always)
+pub fn DateColumn.len(c: DateColumn) -> u64 { c.values.len() }
+
+@inline(always)
+pub fn DateColumn.is_empty(c: DateColumn) -> bool { c.values.is_empty() }
+
+@inline(always)
+pub fn DateColumn.null_count(c: DateColumn) -> u64 { c.validity.null_count() }
+
+@inline(always)
+pub fn DateColumn.is_valid(c: DateColumn, i: u64) -> bool requires i < c.values.len() {
+    c.validity.is_valid(i)
+}
+
+@inline(always)
+pub fn DateColumn.day(c: DateColumn, i: u64) -> Option<i32> requires i < c.values.len() {
+    if c.validity.is_valid(i) { .Some(c.values[i]) } else { .None }
+}
+
+@inline(always)
+pub fn DateColumn.date(c: DateColumn, i: u64) -> Option<std.time.Date> requires i < c.values.len() {
+    if c.validity.is_valid(i) { .Some(std.time.civil_from_days(c.values[i].to_i64())) } else { .None }
+}
+
+/// Contiguous day values. Slots where `is_valid(i)` is false hold unspecified placeholder values.
+@inline(always)
+pub fn DateColumn.raw_days(c: DateColumn) -> [i32] from { c } { c.values.view_of() }
+
+@inline(always)
+pub fn DateColumn.validity(c: DateColumn) -> view Validity from { c } { c.validity }
+
+pub fn DateColumn.slice(c: DateColumn, offset: u64, len: u64) -> DateColumn fails { Error } {
+    if offset > c.values.len() || len > c.values.len() - offset { fail Error.OutOfBounds }
+    let validity = c.validity.slice(offset, len)?
+    DateColumn { values: c.values.slice(offset, offset + len), validity: move validity }
+}
+
+pub struct DateBuilder {
+    priv values: Vec<i32>
+    priv validity: ValidityBuilder
+}
+
+pub fn DateBuilder.new() -> DateBuilder {
+    DateBuilder { values: [], validity: ValidityBuilder.new() }
+}
+
+pub fn DateBuilder.with_capacity(cap: u64) -> DateBuilder {
+    DateBuilder { values: Vec.with_capacity(cap), validity: ValidityBuilder.with_capacity(cap) }
+}
+
+@inline(always)
+pub fn DateBuilder.len(b: DateBuilder) -> u64 { b.values.len() }
+
+@inline(always)
+pub fn DateBuilder.push(mut b: DateBuilder, day: i32) {
+    b.values.push(day)
+    b.validity.push_valid()
+}
+
+@inline(always)
+pub fn DateBuilder.push_date(mut b: DateBuilder, d: std.time.Date) {
+    b.push(std.time.days_from_civil(d).to_i32())
+}
+
+@inline(always)
+pub fn DateBuilder.push_null(mut b: DateBuilder) {
+    b.values.push(0)
+    b.validity.push_null()
+}
+
+pub fn DateBuilder.finish(move b: DateBuilder) -> DateColumn {
+    DateColumn { values: move b.values, validity: b.validity.finish() }
+}
+
+// ---------------------------------------------------------------------------
+// Float64Column (Arrow Float64)
+// ---------------------------------------------------------------------------
+
+/// Contiguous IEEE-754 `f64` values with an optional LSB-first validity bitmap.
+pub struct Float64Column {
+    priv values: Vec<f64>
+    priv validity: Validity
+}
+
+pub fn Float64Column.new() -> Float64Column {
+    Float64Column { values: [], validity: Validity.all_valid(0) }
+}
+
+pub fn Float64Column.from_values(move values: Vec<f64>) -> Float64Column {
+    let n = values.len()
+    Float64Column { values: move values, validity: Validity.all_valid(n) }
+}
+
+pub fn Float64Column.from_parts(move values: Vec<f64>, move validity: Validity) -> Float64Column fails { Error } {
+    if values.len() != validity.len() { fail Error.LengthMismatch }
+    Float64Column { values: move values, validity: move validity }
+}
+
+pub fn Float64Column.from_options(xs: [Option<f64>]) -> Float64Column {
+    let b = Float64Builder.with_capacity(xs.len())
+    for x in xs {
+        match x {
+            .Some(v) => b.push(v)
+            .None => b.push_null()
+        }
+    }
+    b.finish()
+}
+
+@inline(always)
+pub fn Float64Column.len(c: Float64Column) -> u64 { c.values.len() }
+
+@inline(always)
+pub fn Float64Column.is_empty(c: Float64Column) -> bool { c.values.is_empty() }
+
+@inline(always)
+pub fn Float64Column.null_count(c: Float64Column) -> u64 { c.validity.null_count() }
+
+@inline(always)
+pub fn Float64Column.is_valid(c: Float64Column, i: u64) -> bool requires i < c.values.len() {
+    c.validity.is_valid(i)
+}
+
+@inline(always)
+pub fn Float64Column.get(c: Float64Column, i: u64) -> Option<f64> requires i < c.values.len() {
+    if c.validity.is_valid(i) { .Some(c.values[i]) } else { .None }
+}
+
+/// Contiguous values. Slots where `is_valid(i)` is false hold unspecified placeholder values.
+@inline(always)
+pub fn Float64Column.raw_values(c: Float64Column) -> [f64] from { c } { c.values.view_of() }
+
+@inline(always)
+pub fn Float64Column.validity(c: Float64Column) -> view Validity from { c } { c.validity }
+
+pub fn Float64Column.slice(c: Float64Column, offset: u64, len: u64) -> Float64Column fails { Error } {
+    if offset > c.values.len() || len > c.values.len() - offset { fail Error.OutOfBounds }
+    let validity = c.validity.slice(offset, len)?
+    Float64Column { values: c.values.slice(offset, offset + len), validity: move validity }
+}
+
+pub struct Float64Builder {
+    priv values: Vec<f64>
+    priv validity: ValidityBuilder
+}
+
+pub fn Float64Builder.new() -> Float64Builder {
+    Float64Builder { values: [], validity: ValidityBuilder.new() }
+}
+
+pub fn Float64Builder.with_capacity(cap: u64) -> Float64Builder {
+    Float64Builder { values: Vec.with_capacity(cap), validity: ValidityBuilder.with_capacity(cap) }
+}
+
+@inline(always)
+pub fn Float64Builder.len(b: Float64Builder) -> u64 { b.values.len() }
+
+@inline(always)
+pub fn Float64Builder.push(mut b: Float64Builder, v: f64) {
+    b.values.push(v)
+    b.validity.push_valid()
+}
+
+@inline(always)
+pub fn Float64Builder.push_null(mut b: Float64Builder) {
+    b.values.push(0.0)
+    b.validity.push_null()
+}
+
+pub fn Float64Builder.finish(move b: Float64Builder) -> Float64Column {
+    Float64Column { values: move b.values, validity: b.validity.finish() }
+}
+
+// ---------------------------------------------------------------------------
+// Int64Column (Arrow Int64)
+// ---------------------------------------------------------------------------
+
+/// Contiguous `i64` values with an optional LSB-first validity bitmap.
+@derive(Eq)
+pub struct Int64Column {
+    priv values: Vec<i64>
+    priv validity: Validity
+}
+
+pub fn Int64Column.new() -> Int64Column {
+    Int64Column { values: [], validity: Validity.all_valid(0) }
+}
+
+pub fn Int64Column.from_values(move values: Vec<i64>) -> Int64Column {
+    let n = values.len()
+    Int64Column { values: move values, validity: Validity.all_valid(n) }
+}
+
+pub fn Int64Column.from_parts(move values: Vec<i64>, move validity: Validity) -> Int64Column fails { Error } {
+    if values.len() != validity.len() { fail Error.LengthMismatch }
+    Int64Column { values: move values, validity: move validity }
+}
+
+@inline(always)
+pub fn Int64Column.len(c: Int64Column) -> u64 { c.values.len() }
+
+@inline(always)
+pub fn Int64Column.is_empty(c: Int64Column) -> bool { c.values.is_empty() }
+
+@inline(always)
+pub fn Int64Column.null_count(c: Int64Column) -> u64 { c.validity.null_count() }
+
+@inline(always)
+pub fn Int64Column.is_valid(c: Int64Column, i: u64) -> bool requires i < c.values.len() {
+    c.validity.is_valid(i)
+}
+
+@inline(always)
+pub fn Int64Column.get(c: Int64Column, i: u64) -> Option<i64> requires i < c.values.len() {
+    if c.validity.is_valid(i) { .Some(c.values[i]) } else { .None }
+}
+
+@inline(always)
+pub fn Int64Column.raw_values(c: Int64Column) -> [i64] from { c } { c.values.view_of() }
+
+@inline(always)
+pub fn Int64Column.validity(c: Int64Column) -> view Validity from { c } { c.validity }
+
+pub fn Int64Column.slice(c: Int64Column, offset: u64, len: u64) -> Int64Column fails { Error } {
+    if offset > c.values.len() || len > c.values.len() - offset { fail Error.OutOfBounds }
+    let validity = c.validity.slice(offset, len)?
+    Int64Column { values: c.values.slice(offset, offset + len), validity: move validity }
+}
+
+pub struct Int64Builder {
+    priv values: Vec<i64>
+    priv validity: ValidityBuilder
+}
+
+pub fn Int64Builder.new() -> Int64Builder {
+    Int64Builder { values: [], validity: ValidityBuilder.new() }
+}
+
+pub fn Int64Builder.with_capacity(cap: u64) -> Int64Builder {
+    Int64Builder { values: Vec.with_capacity(cap), validity: ValidityBuilder.with_capacity(cap) }
+}
+
+@inline(always)
+pub fn Int64Builder.len(b: Int64Builder) -> u64 { b.values.len() }
+
+@inline(always)
+pub fn Int64Builder.push(mut b: Int64Builder, v: i64) {
+    b.values.push(v)
+    b.validity.push_valid()
+}
+
+@inline(always)
+pub fn Int64Builder.push_null(mut b: Int64Builder) {
+    b.values.push(0)
+    b.validity.push_null()
+}
+
+pub fn Int64Builder.finish(move b: Int64Builder) -> Int64Column {
+    Int64Column { values: move b.values, validity: b.validity.finish() }
+}
+
+// ---------------------------------------------------------------------------
+// Int32Column (Arrow Int32)
+// ---------------------------------------------------------------------------
+
+/// Contiguous `i32` values with an optional LSB-first validity bitmap.
+@derive(Eq)
+pub struct Int32Column {
+    priv values: Vec<i32>
+    priv validity: Validity
+}
+
+pub fn Int32Column.new() -> Int32Column {
+    Int32Column { values: [], validity: Validity.all_valid(0) }
+}
+
+pub fn Int32Column.from_values(move values: Vec<i32>) -> Int32Column {
+    let n = values.len()
+    Int32Column { values: move values, validity: Validity.all_valid(n) }
+}
+
+pub fn Int32Column.from_parts(move values: Vec<i32>, move validity: Validity) -> Int32Column fails { Error } {
+    if values.len() != validity.len() { fail Error.LengthMismatch }
+    Int32Column { values: move values, validity: move validity }
+}
+
+@inline(always)
+pub fn Int32Column.len(c: Int32Column) -> u64 { c.values.len() }
+
+@inline(always)
+pub fn Int32Column.is_empty(c: Int32Column) -> bool { c.values.is_empty() }
+
+@inline(always)
+pub fn Int32Column.null_count(c: Int32Column) -> u64 { c.validity.null_count() }
+
+@inline(always)
+pub fn Int32Column.is_valid(c: Int32Column, i: u64) -> bool requires i < c.values.len() {
+    c.validity.is_valid(i)
+}
+
+@inline(always)
+pub fn Int32Column.get(c: Int32Column, i: u64) -> Option<i32> requires i < c.values.len() {
+    if c.validity.is_valid(i) { .Some(c.values[i]) } else { .None }
+}
+
+@inline(always)
+pub fn Int32Column.raw_values(c: Int32Column) -> [i32] from { c } { c.values.view_of() }
+
+@inline(always)
+pub fn Int32Column.validity(c: Int32Column) -> view Validity from { c } { c.validity }
+
+pub fn Int32Column.slice(c: Int32Column, offset: u64, len: u64) -> Int32Column fails { Error } {
+    if offset > c.values.len() || len > c.values.len() - offset { fail Error.OutOfBounds }
+    let validity = c.validity.slice(offset, len)?
+    Int32Column { values: c.values.slice(offset, offset + len), validity: move validity }
+}
+
+pub struct Int32Builder {
+    priv values: Vec<i32>
+    priv validity: ValidityBuilder
+}
+
+pub fn Int32Builder.new() -> Int32Builder {
+    Int32Builder { values: [], validity: ValidityBuilder.new() }
+}
+
+pub fn Int32Builder.with_capacity(cap: u64) -> Int32Builder {
+    Int32Builder { values: Vec.with_capacity(cap), validity: ValidityBuilder.with_capacity(cap) }
+}
+
+@inline(always)
+pub fn Int32Builder.len(b: Int32Builder) -> u64 { b.values.len() }
+
+@inline(always)
+pub fn Int32Builder.push(mut b: Int32Builder, v: i32) {
+    b.values.push(v)
+    b.validity.push_valid()
+}
+
+@inline(always)
+pub fn Int32Builder.push_null(mut b: Int32Builder) {
+    b.values.push(0)
+    b.validity.push_null()
+}
+
+pub fn Int32Builder.finish(move b: Int32Builder) -> Int32Column {
+    Int32Column { values: move b.values, validity: b.validity.finish() }
+}
+
+// ---------------------------------------------------------------------------
+// BoolColumn (Arrow Boolean: LSB-first bit-packed)
+// ---------------------------------------------------------------------------
+
+/// LSB-first bit-packed booleans with an optional LSB-first validity bitmap.
+@derive(Eq)
+pub struct BoolColumn {
+    priv len: u64
+    priv values: Vec<u8>
+    priv validity: Validity
+}
+
+pub fn BoolColumn.new() -> BoolColumn {
+    BoolColumn { len: 0, values: [], validity: Validity.all_valid(0) }
+}
+
+@overflow(wrap)
+pub fn BoolColumn.from_parts(len: u64, move values: Vec<u8>, move validity: Validity) -> BoolColumn fails { Error } {
+    if len != validity.len() { fail Error.LengthMismatch }
+    let need = bit_bytes(len)
+    if values.len() < need { fail Error.InvalidBitmap }
+    if values.len() > need { values.truncate(need) }
+    let rem = len & 7
+    if rem != 0 && need > 0 {
+        let mask: u8 = ((1u32 << rem.to_u32()) - 1).to_u8()
+        values[need - 1] = values[need - 1] & mask
+    }
+    BoolColumn { len, values: move values, validity: move validity }
+}
+
+@inline(always)
+pub fn BoolColumn.len(c: BoolColumn) -> u64 { c.len }
+
+@inline(always)
+pub fn BoolColumn.is_empty(c: BoolColumn) -> bool { c.len == 0 }
+
+@inline(always)
+pub fn BoolColumn.null_count(c: BoolColumn) -> u64 { c.validity.null_count() }
+
+@inline(always)
+pub fn BoolColumn.is_valid(c: BoolColumn, i: u64) -> bool requires i < c.len {
+    c.validity.is_valid(i)
+}
+
+@inline(always)
+pub fn BoolColumn.get(c: BoolColumn, i: u64) -> Option<bool> requires i < c.len {
+    if c.validity.is_valid(i) { .Some(get_bit(c.values.view_of(), i)) } else { .None }
+}
+
+@inline(always)
+pub fn BoolColumn.raw_bits(c: BoolColumn) -> [u8] from { c } { c.values.view_of() }
+
+@inline(always)
+pub fn BoolColumn.validity(c: BoolColumn) -> view Validity from { c } { c.validity }
+
+pub fn BoolColumn.slice(c: BoolColumn, offset: u64, len: u64) -> BoolColumn fails { Error } {
+    if offset > c.len || len > c.len - offset { fail Error.OutOfBounds }
+    let validity = c.validity.slice(offset, len)?
+    let values = copy_bit_slice(c.values.view_of(), offset, len)
+    BoolColumn { len, values: move values, validity: move validity }
+}
+
+pub struct BoolBuilder {
+    priv len: u64
+    priv values: Vec<u8>
+    priv validity: ValidityBuilder
+}
+
+pub fn BoolBuilder.new() -> BoolBuilder {
+    BoolBuilder { len: 0, values: [], validity: ValidityBuilder.new() }
+}
+
+pub fn BoolBuilder.with_capacity(cap: u64) -> BoolBuilder {
+    BoolBuilder { len: 0, values: Vec.with_capacity(bit_bytes(cap)), validity: ValidityBuilder.with_capacity(cap) }
+}
+
+@inline(always)
+pub fn BoolBuilder.len(b: BoolBuilder) -> u64 { b.len }
+
+@inline(always)
+pub fn BoolBuilder.push(mut b: BoolBuilder, v: bool) {
+    let bit = b.len & 7
+    if bit == 0 {
+        b.values.push(if v { 1 } else { 0 })
+    } else if v {
+        let last = b.values.len() - 1
+        b.values[last] = b.values[last] | (1u8 << bit.to_u8())
+    }
+    b.validity.push_valid()
+    b.len += 1
+}
+
+@inline(always)
+pub fn BoolBuilder.push_null(mut b: BoolBuilder) {
+    if (b.len & 7) == 0 { b.values.push(0) }
+    b.validity.push_null()
+    b.len += 1
+}
+
+pub fn BoolBuilder.finish(move b: BoolBuilder) -> BoolColumn {
+    BoolColumn { len: b.len, values: move b.values, validity: b.validity.finish() }
+}
+
+// ---------------------------------------------------------------------------
+// TextColumn (Arrow Utf8: contiguous UTF-8 bytes + u32 offsets)
+// ---------------------------------------------------------------------------
+
+/// Contiguous UTF-8 bytes with `len + 1` monotonically non-decreasing `u32` byte offsets and an
+/// optional LSB-first validity bitmap (Arrow `Utf8` layout).
+pub struct TextColumn {
+    priv data: std.bytes.Bytes
+    priv offsets: Vec<u32>
+    priv validity: Validity
+}
+
+pub fn TextColumn.new() -> TextColumn {
+    let offsets: Vec<u32> = [0]
+    TextColumn { data: std.bytes.Bytes.new(), offsets: move offsets, validity: Validity.all_valid(0) }
+}
+
+pub fn TextColumn.from_parts(
+    move data: std.bytes.Bytes, move offsets: Vec<u32>, move validity: Validity
+) -> TextColumn fails { Error } {
+    if offsets.len() != validity.len() + 1 { fail Error.InvalidOffsets }
+    if offsets[0] != 0 { fail Error.InvalidOffsets }
+    let data_len = data.len()
+    for i in 1..offsets.len() {
+        if offsets[i] < offsets[i - 1] || offsets[i].to_u64() > data_len {
+            fail Error.InvalidOffsets
+        }
+    }
+    try { std.bytes.validate_utf8(data.view_of())? } catch { std.Malformed { .. } => fail Error.InvalidUtf8 }
+    TextColumn { data: move data, offsets: move offsets, validity: move validity }
+}
+
+@inline(always)
+pub fn TextColumn.len(c: TextColumn) -> u64 { c.validity.len() }
+
+@inline(always)
+pub fn TextColumn.is_empty(c: TextColumn) -> bool { c.validity.len() == 0 }
+
+@inline(always)
+pub fn TextColumn.null_count(c: TextColumn) -> u64 { c.validity.null_count() }
+
+@inline(always)
+pub fn TextColumn.is_valid(c: TextColumn, i: u64) -> bool requires i < c.validity.len() {
+    c.validity.is_valid(i)
+}
+
+/// Raw UTF-8 bytes of slot `i`, or empty for a null slot.
+@inline(always)
+pub fn TextColumn.bytes_at(c: TextColumn, i: u64) -> [u8] from { c } requires i < c.validity.len() {
+    let start = c.offsets[i].to_u64()
+    let end = c.offsets[i + 1].to_u64()
+    c.data.view_of()[start..end]
+}
+
+pub fn TextColumn.get(c: TextColumn, i: u64) -> Option<str> requires i < c.validity.len() {
+    if !c.validity.is_valid(i) { return .None }
+    let slice = c.bytes_at(i)
+    try { .Some(std.text.from_utf8_slice(slice)?) } catch { std.Malformed { .. } => .None }
+}
+
+@inline(always)
+pub fn TextColumn.raw_bytes(c: TextColumn) -> [u8] from { c } { c.data.view_of() }
+
+@inline(always)
+pub fn TextColumn.offsets(c: TextColumn) -> [u32] from { c } { c.offsets.view_of() }
+
+@inline(always)
+pub fn TextColumn.validity(c: TextColumn) -> view Validity from { c } { c.validity }
+
+pub fn TextColumn.slice(c: TextColumn, offset: u64, len: u64) -> TextColumn fails { Error } {
+    let n = c.validity.len()
+    if offset > n || len > n - offset { fail Error.OutOfBounds }
+    let validity = c.validity.slice(offset, len)?
+    let base = c.offsets[offset].to_u64()
+    let end = c.offsets[offset + len].to_u64()
+    let data = std.bytes.Bytes.with_capacity(end - base)
+    data.push_bytes(c.data.view_of()[base..end])
+    let offsets: Vec<u32> = Vec.with_capacity(len + 1)
+    let base32 = c.offsets[offset]
+    for i in 0..=len {
+        offsets.push(c.offsets[offset + i] - base32)
+    }
+    TextColumn { data: move data, offsets: move offsets, validity: move validity }
+}
+
+pub struct TextBuilder {
+    priv data: std.bytes.Bytes
+    priv offsets: Vec<u32>
+    priv validity: ValidityBuilder
+}
+
+pub fn TextBuilder.new() -> TextBuilder {
+    let offsets: Vec<u32> = [0]
+    TextBuilder { data: std.bytes.Bytes.new(), offsets: move offsets, validity: ValidityBuilder.new() }
+}
+
+pub fn TextBuilder.with_capacity(rows: u64, data_bytes: u64) -> TextBuilder {
+    let offsets: Vec<u32> = Vec.with_capacity(rows + 1)
+    offsets.push(0)
+    TextBuilder {
+        data: std.bytes.Bytes.with_capacity(data_bytes)
+        offsets: move offsets
+        validity: ValidityBuilder.with_capacity(rows)
+    }
+}
+
+@inline(always)
+pub fn TextBuilder.len(b: TextBuilder) -> u64 { b.validity.len() }
+
+pub fn TextBuilder.push(mut b: TextBuilder, s: str) fails { Error } {
+    if b.data.len() + s.len() > std.u32.MAX.to_u64() { fail Error.InvalidOffsets }
+    b.data.push_str(s)
+    b.offsets.push(b.data.len().to_u32())
+    b.validity.push_valid()
+}
+
+pub fn TextBuilder.push_utf8(mut b: TextBuilder, raw: [u8]) fails { Error } {
+    try { std.bytes.validate_utf8(raw)? } catch { std.Malformed { .. } => fail Error.InvalidUtf8 }
+    if b.data.len() + raw.len() > std.u32.MAX.to_u64() { fail Error.InvalidOffsets }
+    b.data.push_bytes(raw)
+    b.offsets.push(b.data.len().to_u32())
+    b.validity.push_valid()
+}
+
+pub fn TextBuilder.push_null(mut b: TextBuilder) {
+    b.offsets.push(b.data.len().to_u32())
+    b.validity.push_null()
+}
+
+pub fn TextBuilder.finish(move b: TextBuilder) -> TextColumn {
+    TextColumn { data: move b.data, offsets: move b.offsets, validity: b.validity.finish() }
+}
+
+// ---------------------------------------------------------------------------
+// Heterogeneous Column & Table
+// ---------------------------------------------------------------------------
+
+pub enum Column {
+    Date(DateColumn)
+    Float64(Float64Column)
+    Int64(Int64Column)
+    Int32(Int32Column)
+    Bool(BoolColumn)
+    Text(TextColumn)
+}
+
+pub fn Column.column_type(c: Column) -> ColumnType {
+    match c {
+        .Date(_) => .Date
+        .Float64(_) => .Float64
+        .Int64(_) => .Int64
+        .Int32(_) => .Int32
+        .Bool(_) => .Bool
+        .Text(_) => .Text
+    }
+}
+
+pub fn Column.len(c: Column) -> u64 {
+    match c {
+        .Date(col) => col.len()
+        .Float64(col) => col.len()
+        .Int64(col) => col.len()
+        .Int32(col) => col.len()
+        .Bool(col) => col.len()
+        .Text(col) => col.len()
+    }
+}
+
+pub fn Column.null_count(c: Column) -> u64 {
+    match c {
+        .Date(col) => col.null_count()
+        .Float64(col) => col.null_count()
+        .Int64(col) => col.null_count()
+        .Int32(col) => col.null_count()
+        .Bool(col) => col.null_count()
+        .Text(col) => col.null_count()
+    }
+}
+
+pub fn Column.is_valid(c: Column, i: u64) -> bool {
+    match c {
+        .Date(col) => col.is_valid(i)
+        .Float64(col) => col.is_valid(i)
+        .Int64(col) => col.is_valid(i)
+        .Int32(col) => col.is_valid(i)
+        .Bool(col) => col.is_valid(i)
+        .Text(col) => col.is_valid(i)
+    }
+}
+
+pub struct NamedColumn {
+    pub name: str
+    pub column: Column
+}
+
+/// Named columns of equal row count.
+pub struct Table {
+    priv rows: u64
+    priv columns: Vec<NamedColumn>
+}
+
+pub fn Table.new(rows: u64, move columns: Vec<NamedColumn>) -> Table fails { Error } {
+    for i in 0..columns.len() {
+        if columns[i].column.len() != rows { fail Error.LengthMismatch }
+        for j in 0..i {
+            if columns[j].name == columns[i].name {
+                fail Error.DuplicateColumn { name: columns[i].name.clone() }
+            }
+        }
+    }
+    Table { rows, columns: move columns }
+}
+
+@inline(always)
+pub fn Table.rows(t: Table) -> u64 { t.rows }
+
+@inline(always)
+pub fn Table.num_columns(t: Table) -> u64 { t.columns.len() }
+
+@inline(always)
+pub fn Table.columns(t: Table) -> [NamedColumn] from { t } { t.columns.view_of() }
+
+pub fn Table.index_of(t: Table, name: str) -> Option<u64> {
+    for i in 0..t.columns.len() {
+        if t.columns[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Table.column(t: Table, name: str) -> view Column from { t } fails { Error } {
+    let .Some(i) = t.index_of(name) else { fail Error.ColumnNotFound { name: name.clone() } }
+    t.columns[i].column
+}
+
+pub fn Table.dates(t: Table, name: str) -> view DateColumn from { t } fails { Error } {
+    match t.column(name)? {
+        .Date(c) => c
+        other => fail Error.TypeMismatch { expected: .Date, actual: other.column_type() }
+    }
+}
+
+pub fn Table.f64s(t: Table, name: str) -> view Float64Column from { t } fails { Error } {
+    match t.column(name)? {
+        .Float64(c) => c
+        other => fail Error.TypeMismatch { expected: .Float64, actual: other.column_type() }
+    }
+}
+
+pub fn Table.i64s(t: Table, name: str) -> view Int64Column from { t } fails { Error } {
+    match t.column(name)? {
+        .Int64(c) => c
+        other => fail Error.TypeMismatch { expected: .Int64, actual: other.column_type() }
+    }
+}
+
+pub fn Table.i32s(t: Table, name: str) -> view Int32Column from { t } fails { Error } {
+    match t.column(name)? {
+        .Int32(c) => c
+        other => fail Error.TypeMismatch { expected: .Int32, actual: other.column_type() }
+    }
+}
+
+pub fn Table.bools(t: Table, name: str) -> view BoolColumn from { t } fails { Error } {
+    match t.column(name)? {
+        .Bool(c) => c
+        other => fail Error.TypeMismatch { expected: .Bool, actual: other.column_type() }
+    }
+}
+
+pub fn Table.texts(t: Table, name: str) -> view TextColumn from { t } fails { Error } {
+    match t.column(name)? {
+        .Text(c) => c
+        other => fail Error.TypeMismatch { expected: .Text, actual: other.column_type() }
+    }
+}

@@ -1,0 +1,725 @@
+/// Byte-slice, column-pruned Apache Parquet reader into `columnar.Table`.
+///
+/// Reads only the requested columns' chunks (skipping every unrequested column completely),
+/// supporting flat `REQUIRED`/`OPTIONAL` schemas, V1 and V2 data pages, `PLAIN`,
+/// `RLE_DICTIONARY`/`PLAIN_DICTIONARY`, `DELTA_BINARY_PACKED`, and `DELTA_LENGTH_BYTE_ARRAY`,
+/// with `UNCOMPRESSED`, `SNAPPY`, `ZSTD`, and `GZIP` compression.
+namespace columnar.parquet
+
+priv struct Scratch {
+    page_buf: Vec<u8>
+    dict_buf: Vec<u8>
+    def_levels: Vec<u32>
+    codes: Vec<u32>
+    deltas: Vec<i64>
+    zstd: std.compress.zstd.DecompressScratch
+}
+
+priv fn Scratch.new() -> Scratch {
+    Scratch {
+        page_buf: []
+        dict_buf: []
+        def_levels: []
+        codes: []
+        deltas: []
+        zstd: std.compress.zstd.DecompressScratch.new()
+    }
+}
+
+/// Reads only the columns named in `names` from `file` into a `columnar.Table`.
+pub fn read_columns(file: [u8], names: [str]) -> columnar.Table fails { Error } {
+    let meta = read_metadata(file)?
+    read_columns_with_metadata(file, meta, names)?
+}
+
+/// Reads all columns from `file` into a `columnar.Table`.
+pub fn read_all(file: [u8]) -> columnar.Table fails { Error } {
+    let meta = read_metadata(file)?
+    let names: Vec<str> = Vec.with_capacity(meta.columns.len())
+    for c in meta.columns { names.push(c.name.clone()) }
+    read_columns_with_metadata(file, meta, names.view_of())?
+}
+
+/// Reads the requested columns using already-parsed `meta`.
+pub fn read_columns_with_metadata(
+    file: [u8], meta: Metadata, names: [str]
+) -> columnar.Table fails { Error } {
+    for i in 0..names.len() {
+        for j in 0..i {
+            if names[j] == names[i] { fail Error.DuplicateColumn { name: names[i].clone() } }
+        }
+    }
+    let sc = Scratch.new()
+    let out_cols: Vec<columnar.NamedColumn> = Vec.with_capacity(names.len())
+    for name in names {
+        let col_idx = meta.find_column(name)?
+        let col = read_one_column(file, meta, col_idx, mut sc)?
+        out_cols.push(columnar.NamedColumn { name: name.clone(), column: move col })
+    }
+    try {
+        columnar.Table.new(meta.num_rows, move out_cols)?
+    } catch {
+        e => fail Error.ColumnError(e)
+    }
+}
+
+priv fn read_one_column(
+    file: [u8], meta: Metadata, col_idx: u64, mut sc: Scratch
+) -> columnar.Column fails { Error } {
+    let schema = meta.columns[col_idx]
+    let col_type = schema.column_type()?
+    let is_opt = schema.repetition == .Optional
+    let total_rows = meta.num_rows
+    match col_type {
+        .Date => .Date(read_date_column(file, meta, col_idx, is_opt, total_rows, mut sc)?)
+        .Int32 => .Int32(read_int32_column(file, meta, col_idx, is_opt, total_rows, mut sc)?)
+        .Int64 => .Int64(read_int64_column(file, meta, col_idx, is_opt, total_rows, mut sc)?)
+        .Float64 => .Float64(read_f64_column(file, meta, col_idx, is_opt, total_rows, mut sc)?)
+        .Bool => .Bool(read_bool_column(file, meta, col_idx, is_opt, total_rows, mut sc)?)
+        .Text => .Text(read_text_column(file, meta, col_idx, is_opt, total_rows, mut sc)?)
+    }
+}
+
+/// Decodes a single page's definition levels and returns `(values_start, values_end, is_v2, num_values, non_null, encoding)`
+/// where the decoded value payload lives in `sc.page_buf[values_start..values_end]`.
+@derive(Copy)
+priv struct DecodedPage {
+    values_start: u64
+    values_end: u64
+    num_values: u64
+    non_null: u64
+    encoding: Encoding
+    is_v2: bool
+}
+
+priv fn decode_page_payload(
+    chunk: [u8], mut cur: Cursor, ph: PageHeader, codec: CompressionCodec, is_opt: bool, mut sc: Scratch
+) -> DecodedPage fails { Error } {
+    if ph.compressed_size > cur.end - cur.pos { fail Error.Truncated }
+    let body = chunk[cur.pos..cur.pos + ph.compressed_size]
+    cur.pos += ph.compressed_size
+    if ph.page_type == .DataPage {
+        let .Some(h1) = ph.data_v1 else { fail Error.InvalidPage }
+        decompress_into(codec, body, ph.uncompressed_size, mut sc.zstd, mut sc.page_buf)?
+        let val_start: u64 = 0
+        let non_null = h1.num_values
+        if is_opt {
+            let (used, nn) = decode_def_levels(
+                sc.page_buf.view_of(), h1.def_level_encoding, h1.num_values, true, mut sc.def_levels
+            )?
+            val_start = used
+            non_null = nn
+        }
+        return DecodedPage {
+            values_start: val_start
+            values_end: sc.page_buf.len()
+            num_values: h1.num_values
+            non_null
+            encoding: h1.encoding
+            is_v2: false
+        }
+    }
+    if ph.page_type == .DataPageV2 {
+        let .Some(h2) = ph.data_v2 else { fail Error.InvalidPage }
+        let levels_len = h2.rep_levels_byte_length + h2.def_levels_byte_length
+        if levels_len > body.len() || levels_len > ph.uncompressed_size { fail Error.InvalidPage }
+        let non_null = h2.num_values
+        if is_opt {
+            let def_slice = body[h2.rep_levels_byte_length..levels_len]
+            let (_, nn) = decode_def_levels(def_slice, .Rle, h2.num_values, false, mut sc.def_levels)?
+            non_null = nn
+        }
+        let val_comp = body[levels_len..body.len()]
+        let val_uncomp_len = ph.uncompressed_size - levels_len
+        let eff_codec: CompressionCodec = if h2.is_compressed { codec } else { .Uncompressed }
+        decompress_into(eff_codec, val_comp, val_uncomp_len, mut sc.zstd, mut sc.page_buf)?
+        return DecodedPage {
+            values_start: 0
+            values_end: sc.page_buf.len()
+            num_values: h2.num_values
+            non_null
+            encoding: h2.encoding
+            is_v2: true
+        }
+    }
+    fail Error.InvalidPage
+}
+
+priv fn decode_dict_indices(vals: [u8], non_null: u64, mut codes: Vec<u32>) fails { Error } {
+    codes.clear()
+    if non_null == 0 { return }
+    if vals.is_empty() { fail Error.Truncated }
+    let bw = vals[0].to_u32()
+    let _ = decode_rle_hybrid(vals[1..vals.len()], bw, non_null, mut codes)?
+}
+
+// ---------------------------------------------------------------------------
+// Int32 & Date columns (Parquet INT32)
+// ---------------------------------------------------------------------------
+
+priv fn read_i32_parts(
+    file: [u8], meta: Metadata, col_idx: u64, is_opt: bool, total_rows: u64, mut sc: Scratch
+) -> (Vec<i32>, columnar.Validity) fails { Error } {
+    let values: Vec<i32> = Vec.with_capacity(total_rows)
+    let validity = columnar.ValidityBuilder.with_capacity(total_rows)
+    let dict: Vec<i32> = []
+    for rg_i in 0..meta.row_groups.len() {
+        let rg = meta.row_groups[rg_i]
+        if rg.num_rows == 0 { continue }
+        if col_idx >= rg.columns.len() { fail Error.InvalidPage }
+        let cm = rg.columns[col_idx]
+        let (start, clen) = chunk_span(cm, file.len())?
+        let chunk = file[start..start + clen]
+        let cur = cursor(0, chunk.len())
+        dict.clear()
+        let rg_read: u64 = 0
+        while rg_read < rg.num_rows {
+            if cur.pos >= cur.end { fail Error.Truncated }
+            let ph = parse_page_header(chunk, mut cur)?
+            if ph.page_type == .DictionaryPage {
+                let .Some(dh) = ph.dictionary else { fail Error.InvalidPage }
+                if ph.compressed_size > cur.end - cur.pos { fail Error.Truncated }
+                decompress_into(cm.codec, chunk[cur.pos..cur.pos + ph.compressed_size], ph.uncompressed_size, mut sc.zstd, mut sc.dict_buf)?
+                cur.pos += ph.compressed_size
+                if dh.num_values * 4 > sc.dict_buf.len() { fail Error.Truncated }
+                dict.clear()
+                dict.reserve(dh.num_values)
+                for i in 0..dh.num_values {
+                    dict.push(std.bytes.load_i32_le(sc.dict_buf.view_of(), i * 4))
+                }
+                continue
+            }
+            if ph.page_type == .IndexPage {
+                skip_bytes(mut cur, ph.compressed_size)?
+                continue
+            }
+            let dp = decode_page_payload(chunk, mut cur, ph, cm.codec, is_opt, mut sc)?
+            let vals = sc.page_buf.view_of()[dp.values_start..dp.values_end]
+            if dp.encoding == .Plain {
+                if dp.non_null * 4 > vals.len() { fail Error.Truncated }
+                if !is_opt {
+                    for i in 0..dp.num_values {
+                        values.push(std.bytes.load_i32_le(vals, i * 4))
+                    }
+                    validity.push_n_valid(dp.num_values)
+                } else {
+                    let vi: u64 = 0
+                    for i in 0..dp.num_values {
+                        if sc.def_levels[i] == 1 {
+                            values.push(std.bytes.load_i32_le(vals, vi * 4))
+                            validity.push_valid()
+                            vi += 1
+                        } else {
+                            values.push(0)
+                            validity.push_null()
+                        }
+                    }
+                }
+            } else if dp.encoding == .RleDictionary || dp.encoding == .PlainDictionary {
+                decode_dict_indices(vals, dp.non_null, mut sc.codes)?
+                if !is_opt {
+                    for i in 0..dp.num_values {
+                        let code = sc.codes[i].to_u64()
+                        if code >= dict.len() { fail Error.InvalidPage }
+                        values.push(dict[code])
+                    }
+                    validity.push_n_valid(dp.num_values)
+                } else {
+                    let vi: u64 = 0
+                    for i in 0..dp.num_values {
+                        if sc.def_levels[i] == 1 {
+                            let code = sc.codes[vi].to_u64()
+                            if code >= dict.len() { fail Error.InvalidPage }
+                            values.push(dict[code])
+                            validity.push_valid()
+                            vi += 1
+                        } else {
+                            values.push(0)
+                            validity.push_null()
+                        }
+                    }
+                }
+            } else if dp.encoding == .DeltaBinaryPacked {
+                let _ = decode_delta_binary_packed(vals, dp.non_null, mut sc.deltas)?
+                if !is_opt {
+                    for i in 0..dp.num_values { values.push(sc.deltas[i].to_i32()) }
+                    validity.push_n_valid(dp.num_values)
+                } else {
+                    let vi: u64 = 0
+                    for i in 0..dp.num_values {
+                        if sc.def_levels[i] == 1 {
+                            values.push(sc.deltas[vi].to_i32())
+                            validity.push_valid()
+                            vi += 1
+                        } else {
+                            values.push(0)
+                            validity.push_null()
+                        }
+                    }
+                }
+            } else {
+                fail Error.UnsupportedEncoding { code: encoding_code(dp.encoding) }
+            }
+            rg_read += dp.num_values
+        }
+        if rg_read != rg.num_rows { fail Error.InvalidPage }
+    }
+    if values.len() != total_rows { fail Error.InvalidPage }
+    (move values, validity.finish())
+}
+
+priv fn read_date_column(
+    file: [u8], meta: Metadata, col_idx: u64, is_opt: bool, total_rows: u64, mut sc: Scratch
+) -> columnar.DateColumn fails { Error } {
+    let (values, validity) = read_i32_parts(file, meta, col_idx, is_opt, total_rows, mut sc)?
+    try { columnar.DateColumn.from_parts(move values, move validity)? } catch { e => fail Error.ColumnError(e) }
+}
+
+priv fn read_int32_column(
+    file: [u8], meta: Metadata, col_idx: u64, is_opt: bool, total_rows: u64, mut sc: Scratch
+) -> columnar.Int32Column fails { Error } {
+    let (values, validity) = read_i32_parts(file, meta, col_idx, is_opt, total_rows, mut sc)?
+    try { columnar.Int32Column.from_parts(move values, move validity)? } catch { e => fail Error.ColumnError(e) }
+}
+
+// ---------------------------------------------------------------------------
+// Int64 column (Parquet INT64)
+// ---------------------------------------------------------------------------
+
+priv fn read_int64_column(
+    file: [u8], meta: Metadata, col_idx: u64, is_opt: bool, total_rows: u64, mut sc: Scratch
+) -> columnar.Int64Column fails { Error } {
+    let values: Vec<i64> = Vec.with_capacity(total_rows)
+    let validity = columnar.ValidityBuilder.with_capacity(total_rows)
+    let dict: Vec<i64> = []
+    for rg_i in 0..meta.row_groups.len() {
+        let rg = meta.row_groups[rg_i]
+        if rg.num_rows == 0 { continue }
+        if col_idx >= rg.columns.len() { fail Error.InvalidPage }
+        let cm = rg.columns[col_idx]
+        let (start, clen) = chunk_span(cm, file.len())?
+        let chunk = file[start..start + clen]
+        let cur = cursor(0, chunk.len())
+        dict.clear()
+        let rg_read: u64 = 0
+        while rg_read < rg.num_rows {
+            if cur.pos >= cur.end { fail Error.Truncated }
+            let ph = parse_page_header(chunk, mut cur)?
+            if ph.page_type == .DictionaryPage {
+                let .Some(dh) = ph.dictionary else { fail Error.InvalidPage }
+                if ph.compressed_size > cur.end - cur.pos { fail Error.Truncated }
+                decompress_into(cm.codec, chunk[cur.pos..cur.pos + ph.compressed_size], ph.uncompressed_size, mut sc.zstd, mut sc.dict_buf)?
+                cur.pos += ph.compressed_size
+                if dh.num_values * 8 > sc.dict_buf.len() { fail Error.Truncated }
+                dict.clear()
+                dict.reserve(dh.num_values)
+                for i in 0..dh.num_values {
+                    dict.push(std.bytes.load_i64_le(sc.dict_buf.view_of(), i * 8))
+                }
+                continue
+            }
+            if ph.page_type == .IndexPage {
+                skip_bytes(mut cur, ph.compressed_size)?
+                continue
+            }
+            let dp = decode_page_payload(chunk, mut cur, ph, cm.codec, is_opt, mut sc)?
+            let vals = sc.page_buf.view_of()[dp.values_start..dp.values_end]
+            if dp.encoding == .Plain {
+                if dp.non_null * 8 > vals.len() { fail Error.Truncated }
+                if !is_opt {
+                    for i in 0..dp.num_values {
+                        values.push(std.bytes.load_i64_le(vals, i * 8))
+                    }
+                    validity.push_n_valid(dp.num_values)
+                } else {
+                    let vi: u64 = 0
+                    for i in 0..dp.num_values {
+                        if sc.def_levels[i] == 1 {
+                            values.push(std.bytes.load_i64_le(vals, vi * 8))
+                            validity.push_valid()
+                            vi += 1
+                        } else {
+                            values.push(0)
+                            validity.push_null()
+                        }
+                    }
+                }
+            } else if dp.encoding == .RleDictionary || dp.encoding == .PlainDictionary {
+                decode_dict_indices(vals, dp.non_null, mut sc.codes)?
+                if !is_opt {
+                    for i in 0..dp.num_values {
+                        let code = sc.codes[i].to_u64()
+                        if code >= dict.len() { fail Error.InvalidPage }
+                        values.push(dict[code])
+                    }
+                    validity.push_n_valid(dp.num_values)
+                } else {
+                    let vi: u64 = 0
+                    for i in 0..dp.num_values {
+                        if sc.def_levels[i] == 1 {
+                            let code = sc.codes[vi].to_u64()
+                            if code >= dict.len() { fail Error.InvalidPage }
+                            values.push(dict[code])
+                            validity.push_valid()
+                            vi += 1
+                        } else {
+                            values.push(0)
+                            validity.push_null()
+                        }
+                    }
+                }
+            } else if dp.encoding == .DeltaBinaryPacked {
+                let _ = decode_delta_binary_packed(vals, dp.non_null, mut sc.deltas)?
+                if !is_opt {
+                    for i in 0..dp.num_values { values.push(sc.deltas[i]) }
+                    validity.push_n_valid(dp.num_values)
+                } else {
+                    let vi: u64 = 0
+                    for i in 0..dp.num_values {
+                        if sc.def_levels[i] == 1 {
+                            values.push(sc.deltas[vi])
+                            validity.push_valid()
+                            vi += 1
+                        } else {
+                            values.push(0)
+                            validity.push_null()
+                        }
+                    }
+                }
+            } else {
+                fail Error.UnsupportedEncoding { code: encoding_code(dp.encoding) }
+            }
+            rg_read += dp.num_values
+        }
+        if rg_read != rg.num_rows { fail Error.InvalidPage }
+    }
+    if values.len() != total_rows { fail Error.InvalidPage }
+    try { columnar.Int64Column.from_parts(move values, validity.finish())? } catch { e => fail Error.ColumnError(e) }
+}
+
+// ---------------------------------------------------------------------------
+// Float64 column (Parquet DOUBLE)
+// ---------------------------------------------------------------------------
+
+priv fn read_f64_column(
+    file: [u8], meta: Metadata, col_idx: u64, is_opt: bool, total_rows: u64, mut sc: Scratch
+) -> columnar.Float64Column fails { Error } {
+    let values: Vec<f64> = Vec.with_capacity(total_rows)
+    let validity = columnar.ValidityBuilder.with_capacity(total_rows)
+    let dict: Vec<f64> = []
+    for rg_i in 0..meta.row_groups.len() {
+        let rg = meta.row_groups[rg_i]
+        if rg.num_rows == 0 { continue }
+        if col_idx >= rg.columns.len() { fail Error.InvalidPage }
+        let cm = rg.columns[col_idx]
+        let (start, clen) = chunk_span(cm, file.len())?
+        let chunk = file[start..start + clen]
+        let cur = cursor(0, chunk.len())
+        dict.clear()
+        let rg_read: u64 = 0
+        while rg_read < rg.num_rows {
+            if cur.pos >= cur.end { fail Error.Truncated }
+            let ph = parse_page_header(chunk, mut cur)?
+            if ph.page_type == .DictionaryPage {
+                let .Some(dh) = ph.dictionary else { fail Error.InvalidPage }
+                if ph.compressed_size > cur.end - cur.pos { fail Error.Truncated }
+                decompress_into(cm.codec, chunk[cur.pos..cur.pos + ph.compressed_size], ph.uncompressed_size, mut sc.zstd, mut sc.dict_buf)?
+                cur.pos += ph.compressed_size
+                if dh.num_values * 8 > sc.dict_buf.len() { fail Error.Truncated }
+                dict.clear()
+                dict.reserve(dh.num_values)
+                for i in 0..dh.num_values {
+                    dict.push(std.f64.from_bits(std.bytes.load_u64_le(sc.dict_buf.view_of(), i * 8)))
+                }
+                continue
+            }
+            if ph.page_type == .IndexPage {
+                skip_bytes(mut cur, ph.compressed_size)?
+                continue
+            }
+            let dp = decode_page_payload(chunk, mut cur, ph, cm.codec, is_opt, mut sc)?
+            let vals = sc.page_buf.view_of()[dp.values_start..dp.values_end]
+            if dp.encoding == .Plain {
+                if dp.non_null * 8 > vals.len() { fail Error.Truncated }
+                if !is_opt {
+                    for i in 0..dp.num_values {
+                        values.push(std.f64.from_bits(std.bytes.load_u64_le(vals, i * 8)))
+                    }
+                    validity.push_n_valid(dp.num_values)
+                } else {
+                    let vi: u64 = 0
+                    for i in 0..dp.num_values {
+                        if sc.def_levels[i] == 1 {
+                            values.push(std.f64.from_bits(std.bytes.load_u64_le(vals, vi * 8)))
+                            validity.push_valid()
+                            vi += 1
+                        } else {
+                            values.push(0.0)
+                            validity.push_null()
+                        }
+                    }
+                }
+            } else if dp.encoding == .RleDictionary || dp.encoding == .PlainDictionary {
+                decode_dict_indices(vals, dp.non_null, mut sc.codes)?
+                if !is_opt {
+                    for i in 0..dp.num_values {
+                        let code = sc.codes[i].to_u64()
+                        if code >= dict.len() { fail Error.InvalidPage }
+                        values.push(dict[code])
+                    }
+                    validity.push_n_valid(dp.num_values)
+                } else {
+                    let vi: u64 = 0
+                    for i in 0..dp.num_values {
+                        if sc.def_levels[i] == 1 {
+                            let code = sc.codes[vi].to_u64()
+                            if code >= dict.len() { fail Error.InvalidPage }
+                            values.push(dict[code])
+                            validity.push_valid()
+                            vi += 1
+                        } else {
+                            values.push(0.0)
+                            validity.push_null()
+                        }
+                    }
+                }
+            } else if dp.encoding == .ByteStreamSplit {
+                if dp.non_null * 8 > vals.len() { fail Error.Truncated }
+                let n = dp.non_null
+                if !is_opt {
+                    for i in 0..n {
+                        values.push(decode_bss_f64(vals, n, i))
+                    }
+                    validity.push_n_valid(dp.num_values)
+                } else {
+                    let vi: u64 = 0
+                    for i in 0..dp.num_values {
+                        if sc.def_levels[i] == 1 {
+                            values.push(decode_bss_f64(vals, n, vi))
+                            validity.push_valid()
+                            vi += 1
+                        } else {
+                            values.push(0.0)
+                            validity.push_null()
+                        }
+                    }
+                }
+            } else {
+                fail Error.UnsupportedEncoding { code: encoding_code(dp.encoding) }
+            }
+            rg_read += dp.num_values
+        }
+        if rg_read != rg.num_rows { fail Error.InvalidPage }
+    }
+    if values.len() != total_rows { fail Error.InvalidPage }
+    try { columnar.Float64Column.from_parts(move values, validity.finish())? } catch { e => fail Error.ColumnError(e) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn decode_bss_f64(vals: [u8], n: u64, i: u64) -> f64 {
+    let bits: u64 = vals[i].to_u64()
+        | (vals[n + i].to_u64() << 8)
+        | (vals[2 * n + i].to_u64() << 16)
+        | (vals[3 * n + i].to_u64() << 24)
+        | (vals[4 * n + i].to_u64() << 32)
+        | (vals[5 * n + i].to_u64() << 40)
+        | (vals[6 * n + i].to_u64() << 48)
+        | (vals[7 * n + i].to_u64() << 56)
+    std.f64.from_bits(bits)
+}
+
+// ---------------------------------------------------------------------------
+// Bool column (Parquet BOOLEAN)
+// ---------------------------------------------------------------------------
+
+priv fn read_bool_column(
+    file: [u8], meta: Metadata, col_idx: u64, is_opt: bool, total_rows: u64, mut sc: Scratch
+) -> columnar.BoolColumn fails { Error } {
+    let builder = columnar.BoolBuilder.with_capacity(total_rows)
+    for rg_i in 0..meta.row_groups.len() {
+        let rg = meta.row_groups[rg_i]
+        if rg.num_rows == 0 { continue }
+        if col_idx >= rg.columns.len() { fail Error.InvalidPage }
+        let cm = rg.columns[col_idx]
+        let (start, clen) = chunk_span(cm, file.len())?
+        let chunk = file[start..start + clen]
+        let cur = cursor(0, chunk.len())
+        let rg_read: u64 = 0
+        while rg_read < rg.num_rows {
+            if cur.pos >= cur.end { fail Error.Truncated }
+            let ph = parse_page_header(chunk, mut cur)?
+            if ph.page_type == .IndexPage {
+                skip_bytes(mut cur, ph.compressed_size)?
+                continue
+            }
+            let dp = decode_page_payload(chunk, mut cur, ph, cm.codec, is_opt, mut sc)?
+            let vals = sc.page_buf.view_of()[dp.values_start..dp.values_end]
+            if dp.encoding == .Plain {
+                if columnar.bit_bytes(dp.non_null) > vals.len() { fail Error.Truncated }
+                if !is_opt {
+                    for i in 0..dp.num_values {
+                        builder.push(columnar.get_bit(vals, i))
+                    }
+                } else {
+                    let vi: u64 = 0
+                    for i in 0..dp.num_values {
+                        if sc.def_levels[i] == 1 {
+                            builder.push(columnar.get_bit(vals, vi))
+                            vi += 1
+                        } else {
+                            builder.push_null()
+                        }
+                    }
+                }
+            } else if dp.encoding == .Rle {
+                sc.codes.clear()
+                if dp.non_null > 0 {
+                    if vals.len() < 4 { fail Error.Truncated }
+                    let byte_len = std.bytes.load_u32_le(vals, 0).to_u64()
+                    if byte_len > vals.len() - 4 { fail Error.Truncated }
+                    let _ = decode_rle_hybrid(vals[4..4 + byte_len], 1, dp.non_null, mut sc.codes)?
+                }
+                if !is_opt {
+                    for i in 0..dp.num_values { builder.push(sc.codes[i] != 0) }
+                } else {
+                    let vi: u64 = 0
+                    for i in 0..dp.num_values {
+                        if sc.def_levels[i] == 1 {
+                            builder.push(sc.codes[vi] != 0)
+                            vi += 1
+                        } else {
+                            builder.push_null()
+                        }
+                    }
+                }
+            } else {
+                fail Error.UnsupportedEncoding { code: encoding_code(dp.encoding) }
+            }
+            rg_read += dp.num_values
+        }
+        if rg_read != rg.num_rows { fail Error.InvalidPage }
+    }
+    if builder.len() != total_rows { fail Error.InvalidPage }
+    builder.finish()
+}
+
+// ---------------------------------------------------------------------------
+// Text column (Parquet BYTE_ARRAY + STRING / UTF8)
+// ---------------------------------------------------------------------------
+
+priv fn read_text_column(
+    file: [u8], meta: Metadata, col_idx: u64, is_opt: bool, total_rows: u64, mut sc: Scratch
+) -> columnar.TextColumn fails { Error } {
+    let builder = columnar.TextBuilder.with_capacity(total_rows, 0)
+    let dict_data: Vec<u8> = []
+    let dict_off: Vec<u64> = []
+    for rg_i in 0..meta.row_groups.len() {
+        let rg = meta.row_groups[rg_i]
+        if rg.num_rows == 0 { continue }
+        if col_idx >= rg.columns.len() { fail Error.InvalidPage }
+        let cm = rg.columns[col_idx]
+        let (start, clen) = chunk_span(cm, file.len())?
+        let chunk = file[start..start + clen]
+        let cur = cursor(0, chunk.len())
+        dict_data.clear()
+        dict_off.clear()
+        let rg_read: u64 = 0
+        while rg_read < rg.num_rows {
+            if cur.pos >= cur.end { fail Error.Truncated }
+            let ph = parse_page_header(chunk, mut cur)?
+            if ph.page_type == .DictionaryPage {
+                let .Some(dh) = ph.dictionary else { fail Error.InvalidPage }
+                if ph.compressed_size > cur.end - cur.pos { fail Error.Truncated }
+                decompress_into(cm.codec, chunk[cur.pos..cur.pos + ph.compressed_size], ph.uncompressed_size, mut sc.zstd, mut sc.dict_buf)?
+                cur.pos += ph.compressed_size
+                dict_data.clear()
+                dict_off.clear()
+                dict_off.reserve(dh.num_values + 1)
+                dict_off.push(0)
+                let p: u64 = 0
+                let db = sc.dict_buf.view_of()
+                for _ in 0..dh.num_values {
+                    if db.len() - p < 4 { fail Error.Truncated }
+                    let slen = std.bytes.load_u32_le(db, p).to_u64()
+                    p += 4
+                    if slen > db.len() - p { fail Error.Truncated }
+                    let entry = db[p..p + slen]
+                    try { std.bytes.validate_utf8(entry)? } catch { std.Malformed { .. } => fail Error.InvalidUtf8 }
+                    for b in entry { dict_data.push(b) }
+                    dict_off.push(dict_data.len())
+                    p += slen
+                }
+                continue
+            }
+            if ph.page_type == .IndexPage {
+                skip_bytes(mut cur, ph.compressed_size)?
+                continue
+            }
+            let dp = decode_page_payload(chunk, mut cur, ph, cm.codec, is_opt, mut sc)?
+            let vals = sc.page_buf.view_of()[dp.values_start..dp.values_end]
+            if dp.encoding == .Plain {
+                let p: u64 = 0
+                for i in 0..dp.num_values {
+                    if is_opt && sc.def_levels[i] == 0 {
+                        builder.push_null()
+                        continue
+                    }
+                    if vals.len() - p < 4 { fail Error.Truncated }
+                    let slen = std.bytes.load_u32_le(vals, p).to_u64()
+                    p += 4
+                    if slen > vals.len() - p { fail Error.Truncated }
+                    try { builder.push_utf8(vals[p..p + slen])? } catch {
+                        columnar.Error.InvalidUtf8 => fail Error.InvalidUtf8
+                        e => fail Error.ColumnError(e)
+                    }
+                    p += slen
+                }
+            } else if dp.encoding == .RleDictionary || dp.encoding == .PlainDictionary {
+                decode_dict_indices(vals, dp.non_null, mut sc.codes)?
+                let num_dict: u64 = if dict_off.len() > 0 { dict_off.len() - 1 } else { 0 }
+                let vi: u64 = 0
+                for i in 0..dp.num_values {
+                    if is_opt && sc.def_levels[i] == 0 {
+                        builder.push_null()
+                        continue
+                    }
+                    let code = sc.codes[vi].to_u64()
+                    vi += 1
+                    if code >= num_dict { fail Error.InvalidPage }
+                    let s0 = dict_off[code]
+                    let s1 = dict_off[code + 1]
+                    try { builder.push_utf8(dict_data.view_of()[s0..s1])? } catch {
+                        e => fail Error.ColumnError(e)
+                    }
+                }
+            } else if dp.encoding == .DeltaLengthByteArray {
+                let consumed = decode_delta_binary_packed(vals, dp.non_null, mut sc.deltas)?
+                let p = consumed
+                let vi: u64 = 0
+                for i in 0..dp.num_values {
+                    if is_opt && sc.def_levels[i] == 0 {
+                        builder.push_null()
+                        continue
+                    }
+                    let raw_len = sc.deltas[vi]
+                    vi += 1
+                    if raw_len < 0 { fail Error.InvalidPage }
+                    let slen = raw_len.to_u64()
+                    if slen > vals.len() - p { fail Error.Truncated }
+                    try { builder.push_utf8(vals[p..p + slen])? } catch {
+                        columnar.Error.InvalidUtf8 => fail Error.InvalidUtf8
+                        e => fail Error.ColumnError(e)
+                    }
+                    p += slen
+                }
+            } else {
+                fail Error.UnsupportedEncoding { code: encoding_code(dp.encoding) }
+            }
+            rg_read += dp.num_values
+        }
+        if rg_read != rg.num_rows { fail Error.InvalidPage }
+    }
+    if builder.len() != total_rows { fail Error.InvalidPage }
+    builder.finish()
+}

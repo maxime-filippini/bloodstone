@@ -1,0 +1,224 @@
+/// Thrift TCompactProtocol decoder and error types for the byte-slice Parquet reader.
+namespace columnar.parquet
+
+pub const MAX_THRIFT_DEPTH: u64 = 32
+pub const MAX_FOOTER_BYTES: u64 = 16777216
+pub const MAX_PAGE_BYTES: u64 = 67108864
+pub const MAX_ROWS: u64 = 16777216
+pub const MAX_LIST_LEN: u64 = 1048576
+
+@derive(Eq, Show)
+pub enum Error {
+    InvalidMagic
+    Truncated
+    InvalidThrift
+    DepthLimit
+    SizeLimit
+    InvalidPage
+    UnsupportedSchema
+    UnsupportedType { code: i32 }
+    UnsupportedCodec { code: i32 }
+    UnsupportedEncoding { code: i32 }
+    BadCompression
+    ColumnNotFound { name: str }
+    DuplicateColumn { name: str }
+    InvalidUtf8
+    ColumnError(columnar.Error)
+}
+
+priv const CT_STOP: u8 = 0
+priv const CT_BOOL_TRUE: u8 = 1
+priv const CT_BOOL_FALSE: u8 = 2
+priv const CT_BYTE: u8 = 3
+priv const CT_I16: u8 = 4
+priv const CT_I32: u8 = 5
+priv const CT_I64: u8 = 6
+priv const CT_DOUBLE: u8 = 7
+priv const CT_BINARY: u8 = 8
+priv const CT_LIST: u8 = 9
+priv const CT_SET: u8 = 10
+priv const CT_MAP: u8 = 11
+priv const CT_STRUCT: u8 = 12
+priv const CT_UUID: u8 = 13
+
+@derive(Copy)
+priv struct Cursor {
+    pos: u64
+    end: u64
+}
+
+@derive(Copy)
+priv struct FieldHeader {
+    field_id: i16
+    wire_type: u8
+}
+
+@derive(Copy)
+priv struct ListHeader {
+    elem_type: u8
+    size: u64
+}
+
+priv fn cursor(start: u64, end: u64) -> Cursor {
+    Cursor { pos: start, end }
+}
+
+@inline(always)
+priv fn read_byte(data: [u8], mut cur: Cursor) -> u8 fails { Error } {
+    if cur.pos >= cur.end { fail Error.Truncated }
+    let b = data[cur.pos]
+    cur.pos += 1
+    b
+}
+
+@overflow(wrap)
+priv fn read_uvarint(data: [u8], mut cur: Cursor) -> u64 fails { Error } {
+    let acc: u64 = 0
+    let shift: u64 = 0
+    for _ in 0..10 {
+        let b = read_byte(data, mut cur)?
+        if shift == 63 && (b & 0xfe) != 0 { fail Error.InvalidThrift }
+        acc = acc | ((b & 0x7f).to_u64() << shift)
+        if (b & 0x80) == 0 { return acc }
+        shift += 7
+    }
+    fail Error.InvalidThrift
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn zigzag_i64(n: u64) -> i64 {
+    ((n >> 1) ^ (0u64 - (n & 1))).to_i64()
+}
+
+@overflow(wrap)
+priv fn read_i16(data: [u8], mut cur: Cursor) -> i16 fails { Error } {
+    let v = zigzag_i64(read_uvarint(data, mut cur)?)
+    if v < -32768 || v > 32767 { fail Error.InvalidThrift }
+    v.to_i16()
+}
+
+@overflow(wrap)
+priv fn read_i32(data: [u8], mut cur: Cursor) -> i32 fails { Error } {
+    let v = zigzag_i64(read_uvarint(data, mut cur)?)
+    if v < -2147483648 || v > 2147483647 { fail Error.InvalidThrift }
+    v.to_i32()
+}
+
+@overflow(wrap)
+priv fn read_i64(data: [u8], mut cur: Cursor) -> i64 fails { Error } {
+    zigzag_i64(read_uvarint(data, mut cur)?)
+}
+
+priv fn read_bytes_range(data: [u8], mut cur: Cursor) -> (u64, u64) fails { Error } {
+    let len = read_uvarint(data, mut cur)?
+    if len > cur.end - cur.pos { fail Error.Truncated }
+    let start = cur.pos
+    cur.pos += len
+    (start, len)
+}
+
+priv fn read_str(data: [u8], mut cur: Cursor) -> str fails { Error } {
+    let (start, len) = read_bytes_range(data, mut cur)?
+    try {
+        std.text.from_utf8_slice(data[start..start + len])?
+    } catch {
+        std.Malformed { .. } => fail Error.InvalidUtf8
+    }
+}
+
+@overflow(wrap)
+priv fn read_field_header(data: [u8], mut cur: Cursor, mut last_id: i16) -> FieldHeader fails { Error } {
+    let b = read_byte(data, mut cur)?
+    if b == CT_STOP {
+        return FieldHeader { field_id: 0, wire_type: CT_STOP }
+    }
+    let delta: i16 = (b >> 4).to_i16()
+    let wire_type: u8 = b & 0x0f
+    let field_id: i16 = if delta == 0 {
+        read_i16(data, mut cur)?
+    } else {
+        last_id + delta
+    }
+    last_id = field_id
+    FieldHeader { field_id, wire_type }
+}
+
+priv fn read_list_header(data: [u8], mut cur: Cursor) -> ListHeader fails { Error } {
+    let b = read_byte(data, mut cur)?
+    let elem_type: u8 = b & 0x0f
+    let tag_size: u64 = (b >> 4).to_u64()
+    let size: u64 = if tag_size == 15 { read_uvarint(data, mut cur)? } else { tag_size }
+    if size > MAX_LIST_LEN { fail Error.SizeLimit }
+    ListHeader { elem_type, size }
+}
+
+priv fn skip_bytes(mut cur: Cursor, n: u64) fails { Error } {
+    if n > cur.end - cur.pos { fail Error.Truncated }
+    cur.pos += n
+}
+
+priv fn skip_field(data: [u8], mut cur: Cursor, wire_type: u8, depth: u64) fails { Error } {
+    if depth > MAX_THRIFT_DEPTH { fail Error.DepthLimit }
+    if wire_type == CT_BOOL_TRUE || wire_type == CT_BOOL_FALSE {
+        return
+    }
+    if wire_type == CT_BYTE {
+        skip_bytes(mut cur, 1)?
+        return
+    }
+    if wire_type == CT_I16 || wire_type == CT_I32 || wire_type == CT_I64 {
+        let _ = read_uvarint(data, mut cur)?
+        return
+    }
+    if wire_type == CT_DOUBLE {
+        skip_bytes(mut cur, 8)?
+        return
+    }
+    if wire_type == CT_BINARY {
+        let _ = read_bytes_range(data, mut cur)?
+        return
+    }
+    if wire_type == CT_UUID {
+        skip_bytes(mut cur, 16)?
+        return
+    }
+    if wire_type == CT_LIST || wire_type == CT_SET {
+        let lh = read_list_header(data, mut cur)?
+        for _ in 0..lh.size {
+            skip_collection_elem(data, mut cur, lh.elem_type, depth + 1)?
+        }
+        return
+    }
+    if wire_type == CT_MAP {
+        let size = read_uvarint(data, mut cur)?
+        if size > MAX_LIST_LEN { fail Error.SizeLimit }
+        if size == 0 { return }
+        let kv = read_byte(data, mut cur)?
+        let k_type = kv >> 4
+        let v_type = kv & 0x0f
+        for _ in 0..size {
+            skip_collection_elem(data, mut cur, k_type, depth + 1)?
+            skip_collection_elem(data, mut cur, v_type, depth + 1)?
+        }
+        return
+    }
+    if wire_type == CT_STRUCT {
+        let last_id: i16 = 0
+        loop {
+            let fh = read_field_header(data, mut cur, mut last_id)?
+            if fh.wire_type == CT_STOP { return }
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        }
+    }
+    fail Error.InvalidThrift
+}
+
+priv fn skip_collection_elem(data: [u8], mut cur: Cursor, elem_type: u8, depth: u64) fails { Error } {
+    if elem_type == CT_BOOL_TRUE || elem_type == CT_BOOL_FALSE {
+        // Inside collections, booleans occupy one byte per element in TCompactProtocol.
+        skip_bytes(mut cur, 1)?
+        return
+    }
+    skip_field(data, mut cur, elem_type, depth)?
+}

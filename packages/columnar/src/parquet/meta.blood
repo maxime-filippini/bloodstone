@@ -1,0 +1,750 @@
+/// Parquet file metadata, flat schema resolution, chunk byte ranges, and page header parsing.
+namespace columnar.parquet
+
+@derive(Copy, Eq, Show)
+pub enum PhysicalType {
+    Boolean
+    Int32
+    Int64
+    Int96
+    Float
+    Double
+    ByteArray
+    FixedLenByteArray
+}
+
+@derive(Copy, Eq, Show)
+pub enum RepetitionType {
+    Required
+    Optional
+    Repeated
+}
+
+@derive(Copy, Eq, Show)
+pub enum CompressionCodec {
+    Uncompressed
+    Snappy
+    Gzip
+    Lzo
+    Brotli
+    Lz4
+    Zstd
+    Lz4Raw
+}
+
+@derive(Copy, Eq, Show)
+pub enum Encoding {
+    Plain
+    PlainDictionary
+    Rle
+    BitPacked
+    DeltaBinaryPacked
+    DeltaLengthByteArray
+    DeltaByteArray
+    RleDictionary
+    ByteStreamSplit
+}
+
+@derive(Copy, Eq, Show)
+pub enum LogicalHint {
+    None
+    Date
+    String
+    Unsupported
+}
+
+@derive(Copy, Eq, Show)
+priv enum PageType {
+    DataPage
+    IndexPage
+    DictionaryPage
+    DataPageV2
+}
+
+@derive(Eq, Show)
+pub struct KeyValue {
+    pub key: str
+    pub value: Option<str>
+}
+
+/// Resolved flat leaf column from the Parquet schema.
+@derive(Eq, Show)
+pub struct ColumnSchema {
+    pub index: u64
+    pub name: str
+    pub phys_type: PhysicalType
+    pub repetition: RepetitionType
+    pub logical: LogicalHint
+}
+
+/// Location and codec of one column chunk inside a row group.
+@derive(Copy, Eq, Show)
+pub struct ColumnChunkMeta {
+    pub codec: CompressionCodec
+    pub num_values: u64
+    pub total_compressed_size: u64
+    pub data_page_offset: u64
+    pub dictionary_page_offset: Option<u64>
+    pub has_external_path: bool
+}
+
+@derive(Eq, Show)
+pub struct RowGroupMeta {
+    pub num_rows: u64
+    pub columns: Vec<ColumnChunkMeta>
+}
+
+/// Byte span of a column chunk inside the Parquet file, useful for range reads (e.g. R2).
+@derive(Copy, Eq, Show)
+pub struct ChunkRange {
+    pub row_group: u64
+    pub column: u64
+    pub offset: u64
+    pub length: u64
+}
+
+/// Parsed Parquet footer metadata.
+@derive(Eq, Show)
+pub struct Metadata {
+    pub version: i32
+    pub num_rows: u64
+    pub columns: Vec<ColumnSchema>
+    pub row_groups: Vec<RowGroupMeta>
+    pub key_value_metadata: Vec<KeyValue>
+    pub created_by: Option<str>
+}
+
+@derive(Copy)
+priv struct DataPageHeader {
+    num_values: u64
+    encoding: Encoding
+    def_level_encoding: Encoding
+}
+
+@derive(Copy)
+priv struct DataPageHeaderV2 {
+    num_values: u64
+    num_nulls: u64
+    num_rows: u64
+    encoding: Encoding
+    def_levels_byte_length: u64
+    rep_levels_byte_length: u64
+    is_compressed: bool
+}
+
+@derive(Copy)
+priv struct DictionaryPageHeader {
+    num_values: u64
+    encoding: Encoding
+}
+
+priv struct PageHeader {
+    page_type: PageType
+    uncompressed_size: u64
+    compressed_size: u64
+    data_v1: Option<DataPageHeader>
+    data_v2: Option<DataPageHeaderV2>
+    dictionary: Option<DictionaryPageHeader>
+}
+
+priv struct RawSchemaElement {
+    phys_type: Option<PhysicalType>
+    repetition: Option<RepetitionType>
+    name: str
+    num_children: Option<i32>
+    converted_type: Option<i32>
+    logical_type: LogicalHint
+}
+
+priv fn physical_type_from_i32(code: i32) -> PhysicalType fails { Error } {
+    match code {
+        0 => .Boolean
+        1 => .Int32
+        2 => .Int64
+        3 => .Int96
+        4 => .Float
+        5 => .Double
+        6 => .ByteArray
+        7 => .FixedLenByteArray
+        _ => fail Error.UnsupportedType { code }
+    }
+}
+
+priv fn physical_type_code(pt: PhysicalType) -> i32 {
+    match pt {
+        .Boolean => 0
+        .Int32 => 1
+        .Int64 => 2
+        .Int96 => 3
+        .Float => 4
+        .Double => 5
+        .ByteArray => 6
+        .FixedLenByteArray => 7
+    }
+}
+
+priv fn repetition_from_i32(code: i32) -> RepetitionType fails { Error } {
+    match code {
+        0 => .Required
+        1 => .Optional
+        2 => .Repeated
+        _ => fail Error.InvalidThrift
+    }
+}
+
+priv fn codec_from_i32(code: i32) -> CompressionCodec fails { Error } {
+    match code {
+        0 => .Uncompressed
+        1 => .Snappy
+        2 => .Gzip
+        3 => .Lzo
+        4 => .Brotli
+        5 => .Lz4
+        6 => .Zstd
+        7 => .Lz4Raw
+        _ => fail Error.UnsupportedCodec { code }
+    }
+}
+
+priv fn codec_code(codec: CompressionCodec) -> i32 {
+    match codec {
+        .Uncompressed => 0
+        .Snappy => 1
+        .Gzip => 2
+        .Lzo => 3
+        .Brotli => 4
+        .Lz4 => 5
+        .Zstd => 6
+        .Lz4Raw => 7
+    }
+}
+
+priv fn encoding_from_i32(code: i32) -> Encoding fails { Error } {
+    match code {
+        0 => .Plain
+        2 => .PlainDictionary
+        3 => .Rle
+        4 => .BitPacked
+        5 => .DeltaBinaryPacked
+        6 => .DeltaLengthByteArray
+        7 => .DeltaByteArray
+        8 => .RleDictionary
+        9 => .ByteStreamSplit
+        _ => fail Error.UnsupportedEncoding { code }
+    }
+}
+
+priv fn encoding_code(enc: Encoding) -> i32 {
+    match enc {
+        .Plain => 0
+        .PlainDictionary => 2
+        .Rle => 3
+        .BitPacked => 4
+        .DeltaBinaryPacked => 5
+        .DeltaLengthByteArray => 6
+        .DeltaByteArray => 7
+        .RleDictionary => 8
+        .ByteStreamSplit => 9
+    }
+}
+
+priv fn page_type_from_i32(code: i32) -> PageType fails { Error } {
+    match code {
+        0 => .DataPage
+        1 => .IndexPage
+        2 => .DictionaryPage
+        3 => .DataPageV2
+        _ => fail Error.InvalidPage
+    }
+}
+
+priv fn has_magic(file: [u8], at: u64) -> bool {
+    if at > file.len() || file.len() - at < 4 { return false }
+    file[at] == 80 && file[at + 1] == 65 && file[at + 2] == 82 && file[at + 3] == 49
+}
+
+/// Reads and validates the Parquet footer without decoding any data pages.
+pub fn read_metadata(file: [u8]) -> Metadata fails { Error } {
+    let n = file.len()
+    if n < 12 { fail Error.Truncated }
+    if !has_magic(file, 0) || !has_magic(file, n - 4) { fail Error.InvalidMagic }
+    let footer_len = std.bytes.load_u32_le(file, n - 8).to_u64()
+    if footer_len == 0 || footer_len > MAX_FOOTER_BYTES { fail Error.SizeLimit }
+    if footer_len > n - 12 { fail Error.Truncated }
+    let start = n - 8 - footer_len
+    parse_file_metadata(file[start..start + footer_len])?
+}
+
+/// Maps a flat `ColumnSchema` to its `columnar.ColumnType`, refusing unsupported combinations.
+pub fn ColumnSchema.column_type(col: ColumnSchema) -> columnar.ColumnType fails { Error } {
+    match (col.phys_type, col.logical) {
+        (.Int32, .Date) => .Date
+        (.Int32, .None) => .Int32
+        (.Int64, .None) => .Int64
+        (.Double, .None) => .Float64
+        (.Boolean, .None) => .Bool
+        (.ByteArray, .String) => .Text
+        (pt, _) => fail Error.UnsupportedType { code: physical_type_code(pt) }
+    }
+}
+
+/// Finds a column index by name in `m`.
+pub fn Metadata.find_column(m: Metadata, name: str) -> u64 fails { Error } {
+    for i in 0..m.columns.len() {
+        if m.columns[i].name == name { return i }
+    }
+    fail Error.ColumnNotFound { name: name.clone() }
+}
+
+/// Computes the byte span `[offset, offset + length)` of one column chunk inside the file.
+pub fn chunk_span(chunk: ColumnChunkMeta, file_len: u64) -> (u64, u64) fails { Error } {
+    if chunk.has_external_path { fail Error.UnsupportedSchema }
+    let start: u64 = match chunk.dictionary_page_offset {
+        .Some(d) => if d < chunk.data_page_offset { d } else { chunk.data_page_offset }
+        .None => chunk.data_page_offset
+    }
+    let len = chunk.total_compressed_size
+    if start < 4 || len > file_len || start > file_len - len { fail Error.InvalidPage }
+    (start, len)
+}
+
+/// Returns the file byte ranges needed to read only `names` across all row groups.
+pub fn Metadata.chunk_ranges(m: Metadata, names: [str], file_len: u64) -> Vec<ChunkRange> fails { Error } {
+    let col_indices: Vec<u64> = Vec.with_capacity(names.len())
+    for name in names {
+        col_indices.push(m.find_column(name)?)
+    }
+    let ranges: Vec<ChunkRange> = Vec.with_capacity(m.row_groups.len() * col_indices.len())
+    for rg_i in 0..m.row_groups.len() {
+        for ci in col_indices {
+            if ci >= m.row_groups[rg_i].columns.len() { fail Error.InvalidPage }
+            let (offset, length) = chunk_span(m.row_groups[rg_i].columns[ci], file_len)?
+            ranges.push(ChunkRange { row_group: rg_i, column: ci, offset, length })
+        }
+    }
+    ranges
+}
+
+priv fn decode_key_value(data: [u8], mut cur: Cursor, depth: u64) -> KeyValue fails { Error } {
+    if depth > MAX_THRIFT_DEPTH { fail Error.DepthLimit }
+    let key: str = ""
+    let has_key = false
+    let value: Option<str> = .None
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(data, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP {
+            if !has_key { fail Error.InvalidThrift }
+            return KeyValue { key: move key, value: move value }
+        }
+        if fh.field_id == 1 && fh.wire_type == CT_BINARY {
+            key = read_str(data, mut cur)?
+            has_key = true
+        } else if fh.field_id == 2 && fh.wire_type == CT_BINARY {
+            value = .Some(read_str(data, mut cur)?)
+        } else {
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        }
+    }
+}
+
+/// Decodes `LogicalType.INTEGER` (`IntType`). Signed 32/64-bit ints map to `.None`, others to `.Unsupported`.
+priv fn decode_int_type(data: [u8], mut cur: Cursor, depth: u64) -> LogicalHint fails { Error } {
+    if depth > MAX_THRIFT_DEPTH { fail Error.DepthLimit }
+    let bit_width: i32 = 0
+    let is_signed = false
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(data, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP {
+            if is_signed && (bit_width == 32 || bit_width == 64) { return .None }
+            return .Unsupported
+        }
+        if fh.field_id == 1 && fh.wire_type == CT_BYTE {
+            bit_width = read_byte(data, mut cur)?.to_i8().to_i32()
+        } else if fh.field_id == 2 && (fh.wire_type == CT_BOOL_TRUE || fh.wire_type == CT_BOOL_FALSE) {
+            is_signed = fh.wire_type == CT_BOOL_TRUE
+        } else {
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        }
+    }
+}
+
+/// Decodes `SchemaElement.logicalType` union (field 10).
+priv fn decode_logical_type(data: [u8], mut cur: Cursor, depth: u64) -> LogicalHint fails { Error } {
+    if depth > MAX_THRIFT_DEPTH { fail Error.DepthLimit }
+    let hint: LogicalHint = .None
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(data, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP { return hint }
+        if fh.field_id == 1 && fh.wire_type == CT_STRUCT {
+            hint = .String
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        } else if fh.field_id == 6 && fh.wire_type == CT_STRUCT {
+            hint = .Date
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        } else if fh.field_id == 10 && fh.wire_type == CT_STRUCT {
+            hint = decode_int_type(data, mut cur, depth + 1)?
+        } else {
+            hint = .Unsupported
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        }
+    }
+}
+
+priv fn decode_schema_element(data: [u8], mut cur: Cursor, depth: u64) -> RawSchemaElement fails { Error } {
+    if depth > MAX_THRIFT_DEPTH { fail Error.DepthLimit }
+    let phys_type: Option<PhysicalType> = .None
+    let repetition: Option<RepetitionType> = .None
+    let name: str = ""
+    let has_name = false
+    let num_children: Option<i32> = .None
+    let converted_type: Option<i32> = .None
+    let logical_type: LogicalHint = .None
+    let has_logical = false
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(data, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP {
+            if !has_name { fail Error.InvalidThrift }
+            let resolved: LogicalHint = if has_logical {
+                logical_type
+            } else {
+                match converted_type {
+                    .None => .None
+                    .Some(0) => .String
+                    .Some(6) => .Date
+                    .Some(17) | .Some(18) => .None
+                    .Some(_) => .Unsupported
+                }
+            }
+            return RawSchemaElement {
+                phys_type, repetition, name: move name, num_children, converted_type, logical_type: resolved
+            }
+        }
+        if fh.field_id == 1 && fh.wire_type == CT_I32 {
+            phys_type = .Some(physical_type_from_i32(read_i32(data, mut cur)?)?)
+        } else if fh.field_id == 3 && fh.wire_type == CT_I32 {
+            repetition = .Some(repetition_from_i32(read_i32(data, mut cur)?)?)
+        } else if fh.field_id == 4 && fh.wire_type == CT_BINARY {
+            name = read_str(data, mut cur)?
+            has_name = true
+        } else if fh.field_id == 5 && fh.wire_type == CT_I32 {
+            num_children = .Some(read_i32(data, mut cur)?)
+        } else if fh.field_id == 6 && fh.wire_type == CT_I32 {
+            converted_type = .Some(read_i32(data, mut cur)?)
+        } else if fh.field_id == 10 && fh.wire_type == CT_STRUCT {
+            logical_type = decode_logical_type(data, mut cur, depth + 1)?
+            has_logical = true
+        } else {
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        }
+    }
+}
+
+priv fn decode_column_metadata(data: [u8], mut cur: Cursor, depth: u64, has_external: bool) -> ColumnChunkMeta fails { Error } {
+    if depth > MAX_THRIFT_DEPTH { fail Error.DepthLimit }
+    let codec: CompressionCodec = .Uncompressed
+    let has_codec = false
+    let num_values: i64 = 0
+    let has_num_values = false
+    let total_compressed_size: i64 = 0
+    let data_page_offset: i64 = 0
+    let has_data_offset = false
+    let dictionary_page_offset: Option<u64> = .None
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(data, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP {
+            if !has_codec || !has_num_values || !has_data_offset { fail Error.InvalidThrift }
+            if num_values < 0 || total_compressed_size < 0 || data_page_offset < 0 { fail Error.InvalidPage }
+            return ColumnChunkMeta {
+                codec
+                num_values: num_values.to_u64()
+                total_compressed_size: total_compressed_size.to_u64()
+                data_page_offset: data_page_offset.to_u64()
+                dictionary_page_offset
+                has_external_path: has_external
+            }
+        }
+        if fh.field_id == 4 && fh.wire_type == CT_I32 {
+            codec = codec_from_i32(read_i32(data, mut cur)?)?
+            has_codec = true
+        } else if fh.field_id == 5 && fh.wire_type == CT_I64 {
+            num_values = read_i64(data, mut cur)?
+            has_num_values = true
+        } else if fh.field_id == 7 && fh.wire_type == CT_I64 {
+            total_compressed_size = read_i64(data, mut cur)?
+        } else if fh.field_id == 9 && fh.wire_type == CT_I64 {
+            data_page_offset = read_i64(data, mut cur)?
+            has_data_offset = true
+        } else if fh.field_id == 11 && fh.wire_type == CT_I64 {
+            let d = read_i64(data, mut cur)?
+            if d < 0 { fail Error.InvalidPage }
+            dictionary_page_offset = .Some(d.to_u64())
+        } else {
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        }
+    }
+}
+
+priv fn decode_column_chunk(data: [u8], mut cur: Cursor, depth: u64) -> ColumnChunkMeta fails { Error } {
+    if depth > MAX_THRIFT_DEPTH { fail Error.DepthLimit }
+    let has_external = false
+    let meta: Option<ColumnChunkMeta> = .None
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(data, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP {
+            let .Some(m) = meta else { fail Error.InvalidPage }
+            m.has_external_path = has_external
+            return m
+        }
+        if fh.field_id == 1 && fh.wire_type == CT_BINARY {
+            let _ = read_bytes_range(data, mut cur)?
+            has_external = true
+        } else if fh.field_id == 3 && fh.wire_type == CT_STRUCT {
+            meta = .Some(decode_column_metadata(data, mut cur, depth + 1, has_external)?)
+        } else {
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        }
+    }
+}
+
+priv fn decode_row_group(data: [u8], mut cur: Cursor, depth: u64) -> RowGroupMeta fails { Error } {
+    if depth > MAX_THRIFT_DEPTH { fail Error.DepthLimit }
+    let columns: Vec<ColumnChunkMeta> = []
+    let num_rows: i64 = 0
+    let has_rows = false
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(data, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP {
+            if !has_rows || num_rows < 0 { fail Error.InvalidThrift }
+            let rows = num_rows.to_u64()
+            if rows > MAX_ROWS { fail Error.SizeLimit }
+            return RowGroupMeta { num_rows: rows, columns: move columns }
+        }
+        if fh.field_id == 1 && fh.wire_type == CT_LIST {
+            let lh = read_list_header(data, mut cur)?
+            if lh.elem_type != CT_STRUCT { fail Error.InvalidThrift }
+            columns.reserve(lh.size)
+            for _ in 0..lh.size {
+                columns.push(decode_column_chunk(data, mut cur, depth + 1)?)
+            }
+        } else if fh.field_id == 3 && fh.wire_type == CT_I64 {
+            num_rows = read_i64(data, mut cur)?
+            has_rows = true
+        } else {
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        }
+    }
+}
+
+priv fn parse_file_metadata(footer: [u8]) -> Metadata fails { Error } {
+    let cur = cursor(0, footer.len())
+    let version: i32 = 0
+    let raw_schema: Vec<RawSchemaElement> = []
+    let num_rows: i64 = 0
+    let row_groups: Vec<RowGroupMeta> = []
+    let kv: Vec<KeyValue> = []
+    let created_by: Option<str> = .None
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(footer, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP { break }
+        if fh.field_id == 1 && fh.wire_type == CT_I32 {
+            version = read_i32(footer, mut cur)?
+        } else if fh.field_id == 2 && fh.wire_type == CT_LIST {
+            let lh = read_list_header(footer, mut cur)?
+            if lh.elem_type != CT_STRUCT { fail Error.InvalidThrift }
+            raw_schema.reserve(lh.size)
+            for _ in 0..lh.size {
+                raw_schema.push(decode_schema_element(footer, mut cur, 1)?)
+            }
+        } else if fh.field_id == 3 && fh.wire_type == CT_I64 {
+            num_rows = read_i64(footer, mut cur)?
+        } else if fh.field_id == 4 && fh.wire_type == CT_LIST {
+            let lh = read_list_header(footer, mut cur)?
+            if lh.elem_type != CT_STRUCT { fail Error.InvalidThrift }
+            row_groups.reserve(lh.size)
+            for _ in 0..lh.size {
+                row_groups.push(decode_row_group(footer, mut cur, 1)?)
+            }
+        } else if fh.field_id == 5 && fh.wire_type == CT_LIST {
+            let lh = read_list_header(footer, mut cur)?
+            if lh.elem_type != CT_STRUCT { fail Error.InvalidThrift }
+            kv.reserve(lh.size)
+            for _ in 0..lh.size {
+                kv.push(decode_key_value(footer, mut cur, 1)?)
+            }
+        } else if fh.field_id == 6 && fh.wire_type == CT_BINARY {
+            created_by = .Some(read_str(footer, mut cur)?)
+        } else {
+            skip_field(footer, mut cur, fh.wire_type, 1)?
+        }
+    }
+    if num_rows < 0 || num_rows.to_u64() > MAX_ROWS { fail Error.SizeLimit }
+    if raw_schema.is_empty() { fail Error.UnsupportedSchema }
+    let root_children = raw_schema[0].num_children ?? 0
+    if root_children < 0 || root_children.to_u64() + 1 != raw_schema.len() {
+        fail Error.UnsupportedSchema
+    }
+    let columns: Vec<ColumnSchema> = Vec.with_capacity(root_children.to_u64())
+    for i in 1..raw_schema.len() {
+        let el = raw_schema[i]
+        if (el.num_children ?? 0) > 0 { fail Error.UnsupportedSchema }
+        let .Some(pt) = el.phys_type else { fail Error.UnsupportedSchema }
+        let rep = el.repetition ?? .Optional
+        if rep == .Repeated { fail Error.UnsupportedSchema }
+        columns.push(ColumnSchema {
+            index: i - 1
+            name: el.name.clone()
+            phys_type: pt
+            repetition: rep
+            logical: el.logical_type
+        })
+    }
+    Metadata {
+        version
+        num_rows: num_rows.to_u64()
+        columns: move columns
+        row_groups: move row_groups
+        key_value_metadata: move kv
+        created_by: move created_by
+    }
+}
+
+priv fn decode_data_page_v1(data: [u8], mut cur: Cursor, depth: u64) -> DataPageHeader fails { Error } {
+    if depth > MAX_THRIFT_DEPTH { fail Error.DepthLimit }
+    let num_values: i32 = 0
+    let encoding: Encoding = .Plain
+    let def_level_encoding: Encoding = .Rle
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(data, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP {
+            if num_values < 0 { fail Error.InvalidPage }
+            return DataPageHeader { num_values: num_values.to_u64(), encoding, def_level_encoding }
+        }
+        if fh.field_id == 1 && fh.wire_type == CT_I32 {
+            num_values = read_i32(data, mut cur)?
+        } else if fh.field_id == 2 && fh.wire_type == CT_I32 {
+            encoding = encoding_from_i32(read_i32(data, mut cur)?)?
+        } else if fh.field_id == 3 && fh.wire_type == CT_I32 {
+            def_level_encoding = encoding_from_i32(read_i32(data, mut cur)?)?
+        } else {
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        }
+    }
+}
+
+priv fn decode_data_page_v2(data: [u8], mut cur: Cursor, depth: u64) -> DataPageHeaderV2 fails { Error } {
+    if depth > MAX_THRIFT_DEPTH { fail Error.DepthLimit }
+    let num_values: i32 = 0
+    let num_nulls: i32 = 0
+    let num_rows: i32 = 0
+    let encoding: Encoding = .Plain
+    let def_len: i32 = 0
+    let rep_len: i32 = 0
+    // Parquet Thrift default for DataPageHeaderV2.is_compressed is true.
+    let is_compressed = true
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(data, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP {
+            if num_values < 0 || num_nulls < 0 || num_rows < 0 || def_len < 0 || rep_len < 0 {
+                fail Error.InvalidPage
+            }
+            return DataPageHeaderV2 {
+                num_values: num_values.to_u64()
+                num_nulls: num_nulls.to_u64()
+                num_rows: num_rows.to_u64()
+                encoding
+                def_levels_byte_length: def_len.to_u64()
+                rep_levels_byte_length: rep_len.to_u64()
+                is_compressed
+            }
+        }
+        if fh.field_id == 1 && fh.wire_type == CT_I32 {
+            num_values = read_i32(data, mut cur)?
+        } else if fh.field_id == 2 && fh.wire_type == CT_I32 {
+            num_nulls = read_i32(data, mut cur)?
+        } else if fh.field_id == 3 && fh.wire_type == CT_I32 {
+            num_rows = read_i32(data, mut cur)?
+        } else if fh.field_id == 4 && fh.wire_type == CT_I32 {
+            encoding = encoding_from_i32(read_i32(data, mut cur)?)?
+        } else if fh.field_id == 5 && fh.wire_type == CT_I32 {
+            def_len = read_i32(data, mut cur)?
+        } else if fh.field_id == 6 && fh.wire_type == CT_I32 {
+            rep_len = read_i32(data, mut cur)?
+        } else if fh.field_id == 7 && (fh.wire_type == CT_BOOL_TRUE || fh.wire_type == CT_BOOL_FALSE) {
+            is_compressed = fh.wire_type == CT_BOOL_TRUE
+        } else {
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        }
+    }
+}
+
+priv fn decode_dict_page_header(data: [u8], mut cur: Cursor, depth: u64) -> DictionaryPageHeader fails { Error } {
+    if depth > MAX_THRIFT_DEPTH { fail Error.DepthLimit }
+    let num_values: i32 = 0
+    let encoding: Encoding = .Plain
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(data, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP {
+            if num_values < 0 { fail Error.InvalidPage }
+            return DictionaryPageHeader { num_values: num_values.to_u64(), encoding }
+        }
+        if fh.field_id == 1 && fh.wire_type == CT_I32 {
+            num_values = read_i32(data, mut cur)?
+        } else if fh.field_id == 2 && fh.wire_type == CT_I32 {
+            encoding = encoding_from_i32(read_i32(data, mut cur)?)?
+        } else {
+            skip_field(data, mut cur, fh.wire_type, depth + 1)?
+        }
+    }
+}
+
+/// Parses one Parquet `PageHeader` starting at `cur.pos`, advancing `cur.pos` to the page body.
+priv fn parse_page_header(data: [u8], mut cur: Cursor) -> PageHeader fails { Error } {
+    let page_type: PageType = .DataPage
+    let has_type = false
+    let uncompressed_size: i32 = 0
+    let compressed_size: i32 = 0
+    let data_v1: Option<DataPageHeader> = .None
+    let data_v2: Option<DataPageHeaderV2> = .None
+    let dictionary: Option<DictionaryPageHeader> = .None
+    let last_id: i16 = 0
+    loop {
+        let fh = read_field_header(data, mut cur, mut last_id)?
+        if fh.wire_type == CT_STOP {
+            if !has_type || uncompressed_size < 0 || compressed_size < 0 { fail Error.InvalidPage }
+            let uncomp = uncompressed_size.to_u64()
+            let comp = compressed_size.to_u64()
+            if uncomp > MAX_PAGE_BYTES || comp > MAX_PAGE_BYTES { fail Error.SizeLimit }
+            return PageHeader {
+                page_type, uncompressed_size: uncomp, compressed_size: comp
+                data_v1, data_v2, dictionary
+            }
+        }
+        if fh.field_id == 1 && fh.wire_type == CT_I32 {
+            page_type = page_type_from_i32(read_i32(data, mut cur)?)?
+            has_type = true
+        } else if fh.field_id == 2 && fh.wire_type == CT_I32 {
+            uncompressed_size = read_i32(data, mut cur)?
+        } else if fh.field_id == 3 && fh.wire_type == CT_I32 {
+            compressed_size = read_i32(data, mut cur)?
+        } else if fh.field_id == 5 && fh.wire_type == CT_STRUCT {
+            data_v1 = .Some(decode_data_page_v1(data, mut cur, 1)?)
+        } else if fh.field_id == 7 && fh.wire_type == CT_STRUCT {
+            dictionary = .Some(decode_dict_page_header(data, mut cur, 1)?)
+        } else if fh.field_id == 8 && fh.wire_type == CT_STRUCT {
+            data_v2 = .Some(decode_data_page_v2(data, mut cur, 1)?)
+        } else {
+            skip_field(data, mut cur, fh.wire_type, 1)?
+        }
+    }
+}

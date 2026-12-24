@@ -1,0 +1,31 @@
+/// Errors produced when building, validating, slicing or looking up columns.
+namespace columnar
+
+/// The logical type of a column.
+@derive(Copy, Eq, Show)
+pub enum ColumnType {
+    /// Days since 1970-01-01 (Arrow `Date32`, Parquet `INT32` + `DATE`).
+    Date
+    /// IEEE-754 64-bit float (Arrow `Float64`, Parquet `DOUBLE`).
+    Float64
+    /// Signed 64-bit integer (Arrow `Int64`, Parquet `INT64`).
+    Int64
+    /// Signed 32-bit integer (Arrow `Int32`, Parquet `INT32`).
+    Int32
+    /// Bit-packed boolean (Arrow `Boolean`, Parquet `BOOLEAN`).
+    Bool
+    /// UTF-8 text with 32-bit byte offsets (Arrow `Utf8`, Parquet `BYTE_ARRAY` + `STRING`).
+    Text
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    LengthMismatch
+    InvalidBitmap
+    InvalidOffsets
+    InvalidUtf8
+    OutOfBounds
+    ColumnNotFound { name: str }
+    TypeMismatch { expected: ColumnType, actual: ColumnType }
+    DuplicateColumn { name: str }
+}

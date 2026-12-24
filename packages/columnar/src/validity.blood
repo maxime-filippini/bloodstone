@@ -1,0 +1,308 @@
+/// Arrow-compatible LSB-first validity bitmaps (`1` = valid, `0` = null).
+///
+/// Bit `i` lives at byte `i >> 3`, bit `i & 7`. When every element is valid, no bitmap buffer is
+/// allocated (`has_bitmap() == false`).
+namespace columnar
+
+/// Bytes needed to hold `bit_count` bits.
+@inline(always)
+pub fn bit_bytes(bit_count: u64) -> u64 {
+    if bit_count == 0 { 0 } else { ((bit_count - 1) >> 3) + 1 }
+}
+
+/// Reads bit `idx` from an LSB-first packed byte slice.
+@inline(always)
+pub fn get_bit(bytes: [u8], idx: u64) -> bool requires (idx >> 3) < bytes.len() {
+    ((bytes[idx >> 3] >> (idx & 7).to_u8()) & 1) != 0
+}
+
+/// Sets bit `idx` in an LSB-first packed byte slice.
+@inline(always)
+@overflow(wrap)
+pub fn set_bit(mut bytes: [u8], idx: u64, value: bool) requires (idx >> 3) < bytes.len() {
+    let mask: u8 = 1u8 << (idx & 7).to_u8()
+    let byte = idx >> 3
+    if value {
+        bytes[byte] = bytes[byte] | mask
+    } else {
+        bytes[byte] = bytes[byte] & (mask ^ 0xff)
+    }
+}
+
+/// Counts set (`1`) bits in the first `bit_len` bits of `bytes`.
+@overflow(wrap)
+pub fn count_set_bits(bytes: [u8], bit_len: u64) -> u64 requires bit_bytes(bit_len) <= bytes.len() {
+    if bit_len == 0 { return 0 }
+    let full = bit_len >> 3
+    let rem = bit_len & 7
+    let total: u64 = 0
+    let i: u64 = 0
+    while full - i >= 8 {
+        total += std.bytes.load_u64_le(bytes, i).popcount()
+        i += 8
+    }
+    while i < full {
+        total += bytes[i].popcount().to_u64()
+        i += 1
+    }
+    if rem != 0 {
+        let mask: u8 = ((1u32 << rem.to_u32()) - 1).to_u8()
+        total += (bytes[full] & mask).popcount().to_u64()
+    }
+    total
+}
+
+/// Copies `bit_len` bits starting at `bit_offset` into a fresh LSB-first packed vector aligned at
+/// bit 0, with unused trailing bits cleared to 0.
+@overflow(wrap)
+pub fn copy_bit_slice(src: [u8], bit_offset: u64, bit_len: u64) -> Vec<u8> {
+    if bit_len == 0 { return [] }
+    let out_bytes = bit_bytes(bit_len)
+    let out: Vec<u8> = Vec.with_capacity(out_bytes)
+    let byte_off = bit_offset >> 3
+    let shift = (bit_offset & 7).to_u8()
+    if shift == 0 {
+        for i in 0..out_bytes { out.push(src[byte_off + i]) }
+    } else {
+        let inv = 8u8 - shift
+        for i in 0..out_bytes {
+            let lo = src[byte_off + i] >> shift
+            let hi: u8 = if byte_off + i + 1 < src.len() { src[byte_off + i + 1] << inv } else { 0 }
+            out.push(lo | hi)
+        }
+    }
+    let rem = bit_len & 7
+    if rem != 0 {
+        let mask: u8 = ((1u32 << rem.to_u32()) - 1).to_u8()
+        out[out_bytes - 1] = out[out_bytes - 1] & mask
+    }
+    out
+}
+
+/// Validity of a column of `len` elements. When `null_count() == 0`, `bits` is empty.
+@derive(Eq)
+pub struct Validity {
+    priv len: u64
+    priv nulls: u64
+    priv bits: Vec<u8>
+}
+
+/// All `len` elements valid, allocating no bitmap.
+pub fn Validity.all_valid(len: u64) -> Validity {
+    Validity { len, nulls: 0, bits: [] }
+}
+
+/// All `len` elements null.
+pub fn Validity.all_null(len: u64) -> Validity {
+    if len == 0 { return Validity.all_valid(0) }
+    let nb = bit_bytes(len)
+    let bits: Vec<u8> = Vec.with_capacity(nb)
+    for _ in 0..nb { bits.push(0) }
+    Validity { len, nulls: len, bits: move bits }
+}
+
+/// Builds a `Validity` from an LSB-first bitmap. Drops the buffer when all elements are valid.
+@overflow(wrap)
+pub fn Validity.from_bytes(len: u64, move bits: Vec<u8>) -> Validity fails { Error } {
+    let need = bit_bytes(len)
+    if bits.len() < need { fail Error.InvalidBitmap }
+    if len == 0 { return Validity.all_valid(0) }
+    if bits.len() > need { bits.truncate(need) }
+    let rem = len & 7
+    if rem != 0 {
+        let mask: u8 = ((1u32 << rem.to_u32()) - 1).to_u8()
+        bits[need - 1] = bits[need - 1] & mask
+    }
+    let valid = count_set_bits(bits.view_of(), len)
+    let nulls = len - valid
+    if nulls == 0 { return Validity.all_valid(len) }
+    Validity { len, nulls, bits: move bits }
+}
+
+/// Builds a `Validity` from byte flags (`0` = null, non-zero = valid).
+pub fn Validity.from_flags(flags: [u8]) -> Validity {
+    let n = flags.len()
+    let has_null = for i in 0..n {
+        if flags[i] == 0 { break true }
+    } else { false }
+    if !has_null { return Validity.all_valid(n) }
+    let nb = bit_bytes(n)
+    let bits: Vec<u8> = Vec.with_capacity(nb)
+    for _ in 0..nb { bits.push(0) }
+    let nulls: u64 = 0
+    for i in 0..n {
+        if flags[i] != 0 {
+            let b = i >> 3
+            bits[b] = bits[b] | (1u8 << (i & 7).to_u8())
+        } else {
+            nulls += 1
+        }
+    }
+    Validity { len: n, nulls, bits: move bits }
+}
+
+/// Builds a `Validity` from booleans (`true` = valid, `false` = null).
+pub fn Validity.from_bools(present: [bool]) -> Validity {
+    let n = present.len()
+    let has_null = for i in 0..n {
+        if !present[i] { break true }
+    } else { false }
+    if !has_null { return Validity.all_valid(n) }
+    let nb = bit_bytes(n)
+    let bits: Vec<u8> = Vec.with_capacity(nb)
+    for _ in 0..nb { bits.push(0) }
+    let nulls: u64 = 0
+    for i in 0..n {
+        if present[i] {
+            let b = i >> 3
+            bits[b] = bits[b] | (1u8 << (i & 7).to_u8())
+        } else {
+            nulls += 1
+        }
+    }
+    Validity { len: n, nulls, bits: move bits }
+}
+
+@inline(always)
+pub fn Validity.len(v: Validity) -> u64 { v.len }
+
+@inline(always)
+pub fn Validity.null_count(v: Validity) -> u64 { v.nulls }
+
+@inline(always)
+pub fn Validity.valid_count(v: Validity) -> u64 { v.len - v.nulls }
+
+@inline(always)
+pub fn Validity.has_nulls(v: Validity) -> bool { v.nulls > 0 }
+
+@inline(always)
+pub fn Validity.has_bitmap(v: Validity) -> bool { !v.bits.is_empty() }
+
+/// The raw LSB-first bitmap bytes, or empty when all elements are valid.
+@inline(always)
+pub fn Validity.bitmap(v: Validity) -> [u8] from { v } { v.bits.view_of() }
+
+@inline(always)
+pub fn Validity.is_valid(v: Validity, i: u64) -> bool requires i < v.len {
+    if v.bits.is_empty() { true } else { get_bit(v.bits.view_of(), i) }
+}
+
+@inline(always)
+pub fn Validity.is_null(v: Validity, i: u64) -> bool requires i < v.len {
+    !v.is_valid(i)
+}
+
+pub fn Validity.slice(v: Validity, offset: u64, len: u64) -> Validity fails { Error } {
+    if offset > v.len || len > v.len - offset { fail Error.OutOfBounds }
+    if len == 0 || v.bits.is_empty() { return Validity.all_valid(len) }
+    let sliced = copy_bit_slice(v.bits.view_of(), offset, len)
+    let valid = count_set_bits(sliced.view_of(), len)
+    let nulls = len - valid
+    if nulls == 0 { return Validity.all_valid(len) }
+    Validity { len, nulls, bits: move sliced }
+}
+
+/// Lazy validity builder: allocates no bitmap until the first null is pushed.
+pub struct ValidityBuilder {
+    priv len: u64
+    priv nulls: u64
+    priv bits: Vec<u8>
+}
+
+pub fn ValidityBuilder.new() -> ValidityBuilder {
+    ValidityBuilder { len: 0, nulls: 0, bits: [] }
+}
+
+pub fn ValidityBuilder.with_capacity(cap: u64) -> ValidityBuilder {
+    // Keep zero allocation until a null actually arrives.
+    let _ = cap
+    ValidityBuilder { len: 0, nulls: 0, bits: [] }
+}
+
+@inline(always)
+pub fn ValidityBuilder.len(b: ValidityBuilder) -> u64 { b.len }
+
+/// Materializes `1` bits for the `b.len` valid elements pushed so far.
+@overflow(wrap)
+priv fn ValidityBuilder.materialize(mut b: ValidityBuilder) {
+    let full = b.len >> 3
+    let rem = b.len & 7
+    b.bits.reserve(full + 1)
+    for _ in 0..full { b.bits.push(0xff) }
+    if rem != 0 {
+        let mask: u8 = ((1u32 << rem.to_u32()) - 1).to_u8()
+        b.bits.push(mask)
+    }
+}
+
+@inline(always)
+pub fn ValidityBuilder.push_valid(mut b: ValidityBuilder) {
+    if !b.bits.is_empty() {
+        let bit = b.len & 7
+        if bit == 0 {
+            b.bits.push(1)
+        } else {
+            let last = b.bits.len() - 1
+            b.bits[last] = b.bits[last] | (1u8 << bit.to_u8())
+        }
+    }
+    b.len += 1
+}
+
+@inline(always)
+pub fn ValidityBuilder.push_null(mut b: ValidityBuilder) {
+    if b.bits.is_empty() { b.materialize() }
+    if (b.len & 7) == 0 { b.bits.push(0) }
+    b.nulls += 1
+    b.len += 1
+}
+
+pub fn ValidityBuilder.push_n_valid(mut b: ValidityBuilder, count: u64) {
+    if count == 0 { return }
+    if b.bits.is_empty() {
+        b.len += count
+        return
+    }
+    let rem = count
+    while rem > 0 && (b.len & 7) != 0 {
+        b.push_valid()
+        rem -= 1
+    }
+    let full = rem >> 3
+    for _ in 0..full { b.bits.push(0xff) }
+    b.len += full * 8
+    let tail = rem & 7
+    if tail != 0 {
+        let mask: u8 = ((1u32 << tail.to_u32()) - 1).to_u8()
+        b.bits.push(mask)
+        b.len += tail
+    }
+}
+
+pub fn ValidityBuilder.push_n_null(mut b: ValidityBuilder, count: u64) {
+    if count == 0 { return }
+    if b.bits.is_empty() { b.materialize() }
+    let rem = count
+    while rem > 0 && (b.len & 7) != 0 {
+        b.push_null()
+        rem -= 1
+    }
+    let full = rem >> 3
+    for _ in 0..full { b.bits.push(0) }
+    b.len += full * 8
+    b.nulls += full * 8
+    let tail = rem & 7
+    if tail != 0 {
+        b.bits.push(0)
+        b.len += tail
+        b.nulls += tail
+    }
+}
+
+pub fn ValidityBuilder.finish(move b: ValidityBuilder) -> Validity {
+    if b.nulls == 0 {
+        Validity.all_valid(b.len)
+    } else {
+        Validity { len: b.len, nulls: b.nulls, bits: move b.bits }
+    }
+}
