@@ -1,0 +1,121 @@
+namespace engine.abi
+
+// The Parquet files of one portfolio. `header` is a `contracts.DatasetHeader` in UTF-8 JSON, and the
+// other inputs have the form that the model exports use. The answer is part of the file: at most
+// `limit` bytes from `offset`. An `offset` of 0 and the largest `limit` give all of it. To take a
+// file in parts, repeat the call with the same inputs until the status is `END_OF_FILE`.
+//
+// The bytes are the file itself, so every refusal is a status: one of `return_bytes`, or one of
+// these.
+
+priv const END_OF_FILE: u32 = 3
+priv const UNREADABLE_HEADER: u32 = 4
+priv const UNEVEN_ROWS: u32 = 5
+priv const UNKNOWN_CODE: u32 = 6
+
+priv fn dataset_refusal(e: engine.dataset.Error) -> u32 {
+    match e {
+        .UnevenRows => UNEVEN_ROWS
+        .WrongReason { .. } => UNKNOWN_CODE
+        .DuplicateModel => 7
+        .UnorderedDate { .. } => 8
+        .DateOutOfRange { .. } => 9
+        .NonFiniteValue { .. } => 10
+        .TooLarge => 11
+    }
+}
+
+/// `reasons` holds a set of `engine.dataset.WITHHELD_REASONS` for each return. It is 0 where
+/// `returns` holds a value. Elsewhere `returns` is ignored.
+@export("write_returns")
+pub fn write_returns(
+    header: [u8], days: [i32], returns: [f64], reasons: [u8], offset: u32, limit: u32
+    mut result: [u32]
+) -> u32 {
+    if returns.len() != days.len() || reasons.len() != days.len() { return UNEVEN_ROWS }
+    let about = std.json.decode_bytes<contracts.DatasetHeader>(header) catch { std.json.Bad { .. } => return UNREADABLE_HEADER }
+    let present: Vec<u8> = [if r == 0 { 1u8 } else { 0u8 } for r in reasons]
+    let file = engine.dataset.returns(about, dated_returns(days, returns, present), reasons) catch { e => return dataset_refusal(e) }
+    let part = file.read(offset.to_u64(), limit.to_u64())
+    if part.is_empty() { return END_OF_FILE }
+    provide { Runtime } { provide { std.Unsafe } { return_bytes(part, mut result) } }
+}
+
+/// `quantiles` and `reasons` hold the outputs of `forecast_*` for each model of the header, one model
+/// after the other. All models share `days`.
+@export("write_forecasts")
+pub fn write_forecasts(
+    header: [u8], days: [i32], quantiles: [f64], reasons: [u8], offset: u32, limit: u32
+    mut result: [u32]
+) -> u32 {
+    let about = std.json.decode_bytes<contracts.DatasetHeader>(header) catch { std.json.Bad { .. } => return UNREADABLE_HEADER }
+    let n = days.len()
+    let rows = n * about.models.len()
+    if quantiles.len() != rows || reasons.len() != rows { return UNEVEN_ROWS }
+    let forecasts: Vec<Vec<engine.risk.Forecast>> = []
+    for model in 0..about.models.len() {
+        let of_model: Vec<engine.risk.Forecast> = Vec.with_capacity(n)
+        for i in 0..n {
+            let quantile: engine.risk.Quantile = match reasons[model * n + i] {
+                0 => .Value(quantiles[model * n + i])
+                1 => .Missing(.InsufficientHistory)
+                2 => .Missing(.ZeroVolatility)
+                _ => return UNKNOWN_CODE
+            }
+            let target: Option<std.time.Date> = if i + 1 < n { .Some(date(days[i + 1])) } else { .None }
+            of_model.push(engine.risk.Forecast { origin: date(days[i]), target, quantile })
+        }
+        forecasts.push(of_model)
+    }
+    let file = engine.dataset.forecasts(about, forecasts) catch { e => return dataset_refusal(e) }
+    let part = file.read(offset.to_u64(), limit.to_u64())
+    if part.is_empty() { return END_OF_FILE }
+    provide { Runtime } { provide { std.Unsafe } { return_bytes(part, mut result) } }
+}
+
+/// `counts`, `statistics` and `bounds` hold the outputs of `backtest_kupiec` for each model of the
+/// header, one model after the other.
+@export("write_backtests")
+pub fn write_backtests(
+    header: [u8], counts: [u32], statistics: [f64], bounds: [i32], offset: u32, limit: u32
+    mut result: [u32]
+) -> u32 {
+    let about = std.json.decode_bytes<contracts.DatasetHeader>(header) catch { std.json.Bad { .. } => return UNREADABLE_HEADER }
+    let models = about.models.len()
+    if counts.len() != models * 6 || statistics.len() != models * 4 || bounds.len() != models * 2 { return UNEVEN_ROWS }
+    let backtests: Vec<engine.risk.Backtest> = []
+    for model in 0..models {
+        let c = counts[model * 6..model * 6 + 6]
+        let s = statistics[model * 4..model * 4 + 4]
+        let compared = c[0] > 0
+        let diagnostic: Option<engine.risk.Diagnostic> = match c[5] {
+            0 => .None
+            1 => .Some(.NoComparisons)
+            2 => .Some(.SmallSample)
+            _ => return UNKNOWN_CODE
+        }
+        backtests.push(engine.risk.Backtest {
+            comparisons: []
+            excluded: engine.risk.ExclusionCounts {
+                return_withheld: c[2].to_u64(), insufficient_history: c[3].to_u64(), zero_volatility: c[4].to_u64()
+            }
+            first: if compared { .Some(date(bounds[model * 2])) } else { .None }
+            last: if compared { .Some(date(bounds[model * 2 + 1])) } else { .None }
+            kupiec: engine.risk.Kupiec {
+                comparisons: c[0].to_u64()
+                exceptions: c[1].to_u64()
+                expected_rate: s[0]
+                observed_rate: if compared { .Some(s[1]) } else { .None }
+                likelihood_ratio: if compared { .Some(s[2]) } else { .None }
+                p_value: if compared { .Some(s[3]) } else { .None }
+                diagnostic
+            }
+        })
+    }
+    let file = engine.dataset.backtests(about, backtests) catch { e => return dataset_refusal(e) }
+    let part = file.read(offset.to_u64(), limit.to_u64())
+    if part.is_empty() { return END_OF_FILE }
+    provide { Runtime } { provide { std.Unsafe } { return_bytes(part, mut result) } }
+}
+
+priv fn date(day: i32) -> std.time.Date { std.time.civil_from_days(day.to_i64()) }

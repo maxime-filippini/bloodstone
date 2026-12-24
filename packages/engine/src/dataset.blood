@@ -1,0 +1,233 @@
+/// The Parquet files of one portfolio. docs/DATASETS.md describes them. A change to the columns or
+/// the metadata needs a new `contracts.DatasetVersion`.
+namespace engine.dataset
+
+/// Rows that no file may hold. `at` is the position of the first offending row.
+@derive(Copy, Eq)
+pub enum Error {
+    /// The inputs differ in length.
+    UnevenRows
+    /// Two models of one kind, which the `model` column could not tell apart.
+    DuplicateModel
+    UnorderedDate { at: u64 }
+    /// Not in years 1 to 9999.
+    DateOutOfRange { at: u64 }
+    NonFiniteValue { at: u64 }
+    /// A withheld return without a reason, a return with one, or an unknown reason.
+    WrongReason { at: u64 }
+    TooLarge
+}
+
+/// The reasons of docs/CONVENTIONS.md, in reporting order. A `u8` holds a set of them: bit i, from
+/// the lowest, stands for entry i.
+pub const WITHHELD_REASONS: [str; 7] = [
+    "missing_quote", "stale_quote", "missing_adjustment", "unexplained_adjustment", "missing_fx", "stale_fx"
+    "nonpositive_start_value"
+]
+
+/// One row for each return. `reasons` holds a set of `WITHHELD_REASONS` for each, empty where there
+/// is a value.
+pub fn returns(header: contracts.DatasetHeader, returns: [engine.risk.DatedReturn], reasons: [u8]) -> engine.parquet.File fails { Error } {
+    let n = returns.len()
+    if reasons.len() != n { fail Error.UnevenRows }
+    let days: Vec<i32> = Vec.with_capacity(n)
+    let values = Nullable.new(n)
+    for i in 0..n {
+        push_later_day(mut days, returns[i].date, 0)?
+        if reasons[i] >= 128 || returns[i].value.is_some() != (reasons[i] == 0) { fail Error.WrongReason { at: i } }
+        values.push(returns[i].value)?
+    }
+    let withheld = [r != 0 for r in reasons]
+    let columns: Vec<engine.parquet.Column> = [
+        required("portfolio", portfolio(header, n))
+        required("date", .Dates(days))
+        values.column("value")
+        optional("reasons", .Texts { words: reason_sets(), codes: [r for r in reasons] }, withheld)
+    ]
+    file(header, false, columns)?
+}
+
+/// Every set of `WITHHELD_REASONS` as text, at the position of its `u8`.
+priv fn reason_sets() -> Vec<str> {
+    let sets: Vec<str> = [""]
+    for reason in WITHHELD_REASONS {
+        // Each set so far again, with this reason after the others.
+        for i in 0..sets.len() { sets.push(if i == 0 { reason.clone() } else { "${sets[i]},${reason}" }) }
+    }
+    sets
+}
+
+/// One row for each model and origin. `forecasts` holds the rows of each model of the header, as
+/// `engine.risk.Model.forecasts` returns them.
+pub fn forecasts(header: contracts.DatasetHeader, forecasts: [Vec<engine.risk.Forecast>]) -> engine.parquet.File fails { Error } {
+    if forecasts.len() != header.models.len() { fail Error.UnevenRows }
+    let names = model_names(header)?
+    let n: u64 = 0
+    for rows in forecasts { n += rows.len() }
+    let models: Vec<u8> = Vec.with_capacity(n)
+    let origins: Vec<i32> = Vec.with_capacity(n)
+    let targets: Vec<i32> = Vec.with_capacity(n)
+    let has_target: Vec<bool> = Vec.with_capacity(n)
+    let quantiles = Nullable.new(n)
+    let reasons: Vec<u8> = Vec.with_capacity(n)
+    let missing: Vec<bool> = Vec.with_capacity(n)
+    for model in 0..forecasts.len() {
+        let first = origins.len()
+        for f in forecasts[model] {
+            let at = origins.len()
+            push_later_day(mut origins, f.origin, first)?
+            if f.target is .Some(target) {
+                let d = day(target, at)?
+                if d <= origins[at] { fail Error.UnorderedDate { at } }
+                targets.push(d)
+            } else { targets.push(0) }
+            has_target.push(f.target.is_some())
+            let (quantile, reason): (Option<f64>, u8) = match f.quantile {
+                .Value(x) => (.Some(x), 0)
+                .Missing(.InsufficientHistory) => (.None, 0)
+                .Missing(.ZeroVolatility) => (.None, 1)
+            }
+            quantiles.push(quantile)?
+            reasons.push(reason)
+            missing.push(quantile.is_none())
+            models.push(model.to_u8())
+        }
+    }
+    let columns: Vec<engine.parquet.Column> = [
+        required("portfolio", portfolio(header, n))
+        required("model", .Texts { words: names, codes: models })
+        required("origin", .Dates(origins))
+        optional("target", .Dates(targets), has_target)
+        quantiles.column("quantile")
+        optional("reason", .Texts { words: ["insufficient_history", "zero_volatility"], codes: reasons }, missing)
+    ]
+    file(header, true, columns)?
+}
+
+/// One row for each model of the header, with the summary of its backtest.
+pub fn backtests(header: contracts.DatasetHeader, backtests: [engine.risk.Backtest]) -> engine.parquet.File fails { Error } {
+    let n = backtests.len()
+    if n != header.models.len() { fail Error.UnevenRows }
+    let names = model_names(header)?
+    let expected = Nullable.new(n)
+    let observed = Nullable.new(n)
+    let ratio = Nullable.new(n)
+    let p_value = Nullable.new(n)
+    for b in backtests {
+        expected.push(.Some(b.kupiec.expected_rate))?
+        observed.push(b.kupiec.observed_rate)?
+        ratio.push(b.kupiec.likelihood_ratio)?
+        p_value.push(b.kupiec.p_value)?
+    }
+    let first: Vec<Option<std.time.Date>> = [b.first for b in backtests]
+    let last: Vec<Option<std.time.Date>> = [b.last for b in backtests]
+    let small = [b.kupiec.diagnostic is .Some(.SmallSample) for b in backtests]
+    let columns: Vec<engine.parquet.Column> = [
+        required("portfolio", portfolio(header, n))
+        required("model", .Texts { words: names, codes: [i.to_u8() for i in 0..n] })
+        required("comparisons", .Integers([b.kupiec.comparisons.to_i64() for b in backtests]))
+        required("exceptions", .Integers([b.kupiec.exceptions.to_i64() for b in backtests]))
+        required("return_withheld", .Integers([b.excluded.return_withheld.to_i64() for b in backtests]))
+        required("insufficient_history", .Integers([b.excluded.insufficient_history.to_i64() for b in backtests]))
+        required("zero_volatility", .Integers([b.excluded.zero_volatility.to_i64() for b in backtests]))
+        required("expected_rate", .Doubles(expected.values))
+        observed.column("observed_rate")
+        ratio.column("likelihood_ratio")
+        p_value.column("p_value")
+        dates("first", first)?
+        dates("last", last)?
+        optional("diagnostic", .Texts {
+            words: ["no_comparisons", "small_sample"], codes: [if s { 1u8 } else { 0u8 } for s in small]
+        }, [b.kupiec.diagnostic.is_some() for b in backtests])
+    ]
+    file(header, true, columns)?
+}
+
+priv fn file(header: contracts.DatasetHeader, has_models: bool, move columns: Vec<engine.parquet.Column>) -> engine.parquet.File fails { Error } {
+    let metadata: Vec<(str, str)> = [
+        ("bloodstone.version", number(header.version))
+        ("bloodstone.run", plain(header.run))
+        ("bloodstone.portfolio", plain(header.portfolio))
+        ("bloodstone.policy", number(header.policy))
+        ("bloodstone.base_currency", plain(header.base_currency))
+        ("bloodstone.as_of", plain(header.as_of))
+        ("bloodstone.engine", plain(header.engine))
+    ]
+    if has_models { metadata.push(("bloodstone.models", std.json.encode(header.models))) }
+    engine.parquet.File.new(move columns, metadata) catch {
+        engine.parquet.Error.UnevenColumns => fail Error.UnevenRows
+        engine.parquet.Error.TooLarge => fail Error.TooLarge
+    }
+}
+
+priv fn plain(text: str) -> str { text.clone() }
+
+priv fn number(x: u32) -> str { "${x}" }
+
+priv fn required(name: str, move values: engine.parquet.Values) -> engine.parquet.Column {
+    engine.parquet.Column { name: name.clone(), values, present: .None }
+}
+
+priv fn optional(name: str, move values: engine.parquet.Values, move present: Vec<bool>) -> engine.parquet.Column {
+    engine.parquet.Column { name: name.clone(), values, present: .Some(present) }
+}
+
+/// Finite numbers and nulls.
+priv struct Nullable {
+    values: Vec<f64>
+    present: Vec<bool>
+}
+
+priv fn Nullable.new(n: u64) -> Nullable { Nullable { values: Vec.with_capacity(n), present: Vec.with_capacity(n) } }
+
+priv fn Nullable.push(mut c: Nullable, x: Option<f64>) fails { Error } {
+    if x is .Some(value) && !std.f64.is_finite(value) { fail Error.NonFiniteValue { at: c.values.len() } }
+    c.values.push(x ?? 0.0)
+    c.present.push(x.is_some())
+}
+
+priv fn Nullable.column(move c: Nullable, name: str) -> engine.parquet.Column {
+    optional(name, .Doubles(c.values), c.present)
+}
+
+priv fn portfolio(header: contracts.DatasetHeader, rows: u64) -> engine.parquet.Values {
+    .Texts { words: [plain(header.portfolio)], codes: [0u8 for _ in 0..rows] }
+}
+
+/// The tags of the models in the contracts.
+priv fn model_names(header: contracts.DatasetHeader) -> Vec<str> fails { Error } {
+    let names: Vec<str> = []
+    for m in header.models {
+        let name: str = match m {
+            .HistoricalSimulation { .. } => "historical_simulation"
+            .GaussianEwma { .. } => "gaussian_ewma"
+        }
+        if names.contains(name) { fail Error.DuplicateModel }
+        names.push(name)
+    }
+    names
+}
+
+// 0001-01-01 and 9999-12-31.
+priv const FIRST_DAY: i64 = -719162
+priv const LAST_DAY: i64 = 2932896
+
+priv fn day(date: std.time.Date, at: u64) -> i32 fails { Error } {
+    let d = std.time.days_from_civil(date)
+    if d < FIRST_DAY || d > LAST_DAY { fail Error.DateOutOfRange { at } }
+    d.to_i32()
+}
+
+/// Adds a date that must come after the others from position `first` on.
+priv fn push_later_day(mut days: Vec<i32>, date: std.time.Date, first: u64) fails { Error } {
+    let at = days.len()
+    let d = day(date, at)?
+    if at > first && d <= days[at - 1] { fail Error.UnorderedDate { at } }
+    days.push(d)
+}
+
+priv fn dates(name: str, dates: [Option<std.time.Date>]) -> engine.parquet.Column fails { Error } {
+    let days: Vec<i32> = []
+    for i in 0..dates.len() { days.push(if dates[i] is .Some(date) { day(date, i)? } else { 0 }) }
+    optional(name, .Dates(days), [d.is_some() for d in dates])
+}

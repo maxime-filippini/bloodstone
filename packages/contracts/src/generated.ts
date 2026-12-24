@@ -130,3 +130,20 @@ export const JobResult = Schema.Struct({
   outcome: Outcome,
 }).annotate({ identifier: "JobResult" });
 export type JobResult = typeof JobResult.Type;
+
+/** What the Parquet files of one portfolio say about where their rows come from. */
+export const DatasetHeader = Schema.Struct({
+  version: Schema.Literal(1),
+  run: Schema.String.check(Schema.isNonEmpty()),
+  portfolio: Schema.String.check(Schema.isNonEmpty()),
+  /** The version of the financial conventions that were applied. */
+  policy: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4294967295 }), Schema.isGreaterThanOrEqualTo(1)),
+  base_currency: Schema.String.check(Checks.isCurrency),
+  /** The last complete UTC day whose data was used. */
+  as_of: Schema.String.check(Checks.isCalendarDate),
+  /** The build of the engine that computed the rows. */
+  engine: Schema.String.check(Schema.isNonEmpty()),
+  /** The models of the forecasts and backtests, in the order of their rows. No two of one kind. */
+  models: Schema.Array(Model),
+}).annotate({ identifier: "DatasetHeader" });
+export type DatasetHeader = typeof DatasetHeader.Type;

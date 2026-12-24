@@ -1,0 +1,108 @@
+namespace engine.dataset
+
+// `packages/engine/test/parquet.test.ts` reads the files with DuckDB. These tests cover the Blood
+// interface, which takes the results of `engine.risk` as they are.
+
+priv fn header() -> contracts.DatasetHeader {
+    contracts.DatasetHeader {
+        version: 1, run: contracts.Name("run-1"), portfolio: contracts.Name("désk"), policy: 1
+        base_currency: contracts.Currency("USD"), as_of: contracts.CalendarDate("2024-03-11"), engine: contracts.Name("test")
+        models: [
+            .HistoricalSimulation { confidence: contracts.Fraction(0.99), window: 3, interpolation: .Linear }
+            .GaussianEwma {
+                confidence: contracts.Fraction(0.99), mean: contracts.Finite(0.0), decay: contracts.Fraction(0.94), backcast: 2
+            }
+        ]
+    }
+}
+
+priv fn date(day: i64) -> std.time.Date { std.time.civil_from_days(day) }
+
+/// Every seventh return is withheld.
+priv fn series(n: u64) -> Vec<engine.risk.DatedReturn> {
+    let rows: Vec<engine.risk.DatedReturn> = []
+    for i in 0..n {
+        let value: Option<f64> = if i % 7 == 3 { .None } else { .Some((i % 11).to_f64() / 100.0 - 0.05) }
+        rows.push(engine.risk.DatedReturn { date: date(19000 + i.to_i64()), value })
+    }
+    rows
+}
+
+priv fn reasons(rows: [engine.risk.DatedReturn]) -> Vec<u8> { [if r.value.is_none() { 17u8 } else { 0u8 } for r in rows] }
+
+priv fn in_parts(file: engine.parquet.File, limit: u64) -> std.bytes.Bytes {
+    let all = std.bytes.Bytes.new()
+    loop {
+        let part = file.read(all.len(), limit)
+        if part.is_empty() { break }
+        assert part.len() <= limit
+        all.push_bytes(part)
+    }
+    all
+}
+
+test "a file read in parts of any size is the same file" {
+    let rows = series(engine.parquet.ROWS_PER_GROUP + 9)
+    let file = returns(header(), rows, reasons(rows))?
+    let whole = file.read(0, file.size())
+    assert whole.len() == file.size()
+    for limit in [1000u64, 4096, 65537, file.size() - 1, file.size(), file.size() + 1] {
+        assert std.bytes.eq(in_parts(file, limit), whole)
+    }
+    let small = returns(header(), rows.slice(0, 9), reasons(rows.slice(0, 9)))?
+    assert std.bytes.eq(in_parts(small, 1), small.read(0, small.size()))
+    assert small.read(small.size(), 10).is_empty()
+}
+
+test "forecasts and backtests take the results of the models" {
+    let rows = series(40)
+    let models: Vec<engine.risk.Model> = [
+        .Historical { confidence: 0.99, window: 3, interpolation: .Linear }
+        .GaussianEwma { confidence: 0.99, mean: 0.0, decay: 0.94, backcast: 2 }
+    ]
+    let estimates: Vec<Vec<engine.risk.Forecast>> = []
+    let summaries: Vec<engine.risk.Backtest> = []
+    for m in models {
+        let of_model = m.forecasts(rows)?
+        summaries.push(engine.risk.backtest(rows, of_model, 0.99, 250)?)
+        estimates.push(of_model)
+    }
+    assert forecasts(header(), estimates)?.size() > 0
+    assert backtests(header(), summaries)?.size() > 0
+}
+
+priv fn refused(rows: [engine.risk.DatedReturn], reasons: [u8]) -> Option<Error> {
+    try { let _ = returns(header(), rows, reasons)?; .None } catch { e => .Some(e) }
+}
+
+test "rows that contradict themselves are refused with their position" {
+    let rows = series(5)
+    let good = reasons(rows)
+    assert refused(rows, good).is_none()
+    assert refused(rows, good[..4]) == .Some(.UnevenRows)
+    // A value with a reason, a null without one, and a bit that stands for nothing.
+    assert refused(rows, [0, 1, 0, 17, 0]) == .Some(.WrongReason { at: 1 })
+    assert refused(rows, [0, 0, 0, 0, 0]) == .Some(.WrongReason { at: 3 })
+    assert refused(rows, [0, 0, 0, 128, 0]) == .Some(.WrongReason { at: 3 })
+    rows[2].date = rows[1].date
+    assert refused(rows, good) == .Some(.UnorderedDate { at: 2 })
+    rows[2] = engine.risk.DatedReturn { date: date(19002), value: .Some(std.f64.NAN) }
+    assert refused(rows, good) == .Some(.NonFiniteValue { at: 2 })
+    rows[0].date = date(-719163)
+    assert refused(rows, good) == .Some(.DateOutOfRange { at: 0 })
+}
+
+test "each model needs its own rows and its own kind" {
+    let of_model: Vec<engine.risk.Forecast> = [
+        engine.risk.Forecast { origin: date(2), target: .Some(date(3)), quantile: .Value(-0.01) }
+    ]
+    let twice = header()
+    twice.models = [twice.models[0], twice.models[0]]
+    let one = try { let _ = forecasts(header(), [of_model.clone()])?; Option<Error>.None } catch { e => Option<Error>.Some(e) }
+    assert one == .Some(.UnevenRows)
+    let same = try { let _ = forecasts(twice, [of_model.clone(), of_model.clone()])?; Option<Error>.None } catch { e => Option<Error>.Some(e) }
+    assert same == .Some(.DuplicateModel)
+    of_model[0].target = .Some(date(2))
+    let early = try { let _ = forecasts(header(), [[], of_model])?; Option<Error>.None } catch { e => Option<Error>.Some(e) }
+    assert early == .Some(.UnorderedDate { at: 0 })
+}

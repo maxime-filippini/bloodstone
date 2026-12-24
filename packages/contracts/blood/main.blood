@@ -20,6 +20,7 @@ priv fn declarations() -> Vec<str> {
         Wire.typescript(Option<JobError>.None)
         Wire.typescript(Option<Outcome>.None)
         Wire.typescript(Option<JobResult>.None)
+        Wire.typescript(Option<DatasetHeader>.None)
     ]
 }
 

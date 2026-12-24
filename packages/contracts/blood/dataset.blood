@@ -1,0 +1,21 @@
+namespace contracts
+
+/// The version of the Parquet schemas in docs/DATASETS.md.
+pub type DatasetVersion = u32 where self == 1
+
+/// What the Parquet files of one portfolio say about where their rows come from.
+@derive(Wire)
+pub struct DatasetHeader {
+    pub version: DatasetVersion
+    pub run: Name
+    pub portfolio: Name
+    /// The version of the financial conventions that were applied.
+    pub policy: Positive
+    pub base_currency: Currency
+    /// The last complete UTC day whose data was used.
+    pub as_of: CalendarDate
+    /// The build of the engine that computed the rows.
+    pub engine: Name
+    /// The models of the forecasts and backtests, in the order of their rows. No two of one kind.
+    pub models: Vec<Model>
+}
