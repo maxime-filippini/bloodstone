@@ -1,9 +1,12 @@
 // Runs the whole stack on local workerd, without a Cloudflare account.
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Test from "@alchemy.run/test/Vitest";
+import { makeClient } from "@bloodstone/api";
 import { Effect, Schedule } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { afterAll, beforeAll, expect } from "vite-plus/test";
 import { bloodstone } from "../alchemy.run.ts";
+import { seedOverHttp } from "../seed.ts";
 import { tokenHeader } from "../src/access.ts";
 import { startFakeAccess, type FakeAccess } from "./fake-access.ts";
 
@@ -22,10 +25,10 @@ const reader = { common_name: "local-reader" };
 const operator = { email: "operator@example.com" };
 
 test.provider(
-  "readers read, admins start a probe, and nobody else gets in",
+  "readers read, admins start a probe and fill the catalog, and nobody else gets in",
   (stack) =>
     Effect.gen(function* () {
-      const { url } = yield* stack.deploy(bloodstone);
+      const { url = "" } = yield* stack.deploy(bloodstone);
       const call = (method: string, path: string, claims?: Record<string, unknown>) =>
         Effect.promise(async () => {
           const headers = claims ? { [tokenHeader]: await access.sign(claims) } : {};
@@ -61,6 +64,40 @@ test.provider(
         status: "complete",
         output: { stored: true, queried: true },
       });
-    }),
+
+      // The catalog, through the typed client, the Worker's binding and the migrated database.
+      expect((yield* call("POST", "/assets")).status).toBe(401);
+      expect((yield* call("POST", "/assets", reader)).status).toBe(403);
+      expect((yield* call("GET", "/assets", reader)).status).toBe(403);
+      const token = yield* Effect.promise(() => access.sign(operator));
+      const http = yield* HttpClient.HttpClient;
+      const client = yield* makeClient(url).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.mapRequest(http, HttpClientRequest.setHeader(tokenHeader, token)),
+        ),
+      );
+      const { changed, revision } = yield* seedOverHttp(client);
+      expect(changed).toBe(revision);
+      expect(yield* seedOverHttp(client)).toEqual({ changed: 0, revision });
+      const { assets } = yield* client.catalog.listAssets();
+      expect(assets).toHaveLength(200);
+      const { portfolios } = yield* client.catalog.listPortfolios();
+      expect(portfolios).toHaveLength(50);
+
+      const [first, second] = assets;
+      const refusal = yield* Effect.flip(
+        client.catalog.registerAssets({
+          payload: {
+            assets: [
+              { ...first!, name: "Renamed" },
+              { ...second!, symbols: first!.symbols },
+            ],
+          },
+        }),
+      );
+      expect(refusal).toMatchObject({ _tag: "symbol_taken", asset: first!.id });
+      expect(yield* client.catalog.listAssets()).toEqual({ revision, assets });
+    }).pipe(Effect.provide(FetchHttpClient.layer)),
   { timeout: 60_000 },
 );

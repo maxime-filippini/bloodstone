@@ -1,4 +1,4 @@
-// The twins of the functions that rules call in `blood/scalars.blood`.
+// The twins of the functions that rules call in `blood/scalars.blood` and `blood/catalog.blood`.
 import { Schema } from "effect";
 
 const check = (expected: string, holds: (text: string) => boolean) =>
@@ -29,4 +29,15 @@ export const isQuantity = check(
 
 export const isDecimal = check("a decimal amount such as -1250.50", (text) =>
   /^-?(0|[1-9]\d*)(\.\d+)?$/.test(text),
+);
+
+export const isCatalogId = check("1 to 64 letters, digits, dots, underscores or hyphens", (text) =>
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(text),
+);
+
+/** Blood text is always valid Unicode. Half of a surrogate pair would come back changed. */
+export const isCatalogText = check(
+  "text without control characters",
+  // oxlint-disable-next-line no-control-regex
+  (text) => /^[^\0-\x1f\x7f]+$/.test(text) && text.isWellFormed(),
 );

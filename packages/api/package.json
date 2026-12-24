@@ -1,0 +1,20 @@
+{
+  "name": "@bloodstone/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@bloodstone/contracts": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "rolldown": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

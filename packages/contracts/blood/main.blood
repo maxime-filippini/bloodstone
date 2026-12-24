@@ -1,7 +1,7 @@
 /// A development tool: writes the TypeScript schemas and lets the tests reach the Blood codecs.
 namespace contracts
 
-priv const USAGE: str = "usage: contracts generate | contracts echo job|job_result < LINES"
+priv const USAGE: str = "usage: contracts generate | contracts echo CONTRACT < LINES"
 
 priv const HEADER: str = "// Generated from packages/contracts/blood by `pnpm --filter @bloodstone/contracts run generate`.\n// Do not edit.\nimport { Schema } from \"effect\";\nimport * as Checks from \"./checks.ts\";\n"
 
@@ -20,6 +20,28 @@ priv fn declarations() -> Vec<str> {
         Wire.typescript(Option<JobError>.None)
         Wire.typescript(Option<Outcome>.None)
         Wire.typescript(Option<JobResult>.None)
+        Wire.typescript(Option<CatalogProvider>.None)
+        Wire.typescript(Option<CatalogMarketKind>.None)
+        Wire.typescript(Option<CatalogMarket>.None)
+        Wire.typescript(Option<CatalogDataset>.None)
+        Wire.typescript(Option<CatalogRoute>.None)
+        Wire.typescript(Option<CatalogSymbol>.None)
+        Wire.typescript(Option<CatalogAsset>.None)
+        Wire.typescript(Option<CatalogAssetBatch>.None)
+        Wire.typescript(Option<CatalogPortfolioStatus>.None)
+        Wire.typescript(Option<CatalogPortfolio>.None)
+        Wire.typescript(Option<CatalogChange>.None)
+        Wire.typescript(Option<CatalogProviderList>.None)
+        Wire.typescript(Option<CatalogMarketList>.None)
+        Wire.typescript(Option<CatalogRouteList>.None)
+        Wire.typescript(Option<CatalogAssetList>.None)
+        Wire.typescript(Option<CatalogPortfolioSummary>.None)
+        Wire.typescript(Option<CatalogPortfolioList>.None)
+        Wire.typescript(Option<CatalogPortfolioHistory>.None)
+        Wire.typescript(Option<CatalogFixedField>.None)
+        Wire.typescript(Option<CatalogConflict>.None)
+        Wire.typescript(Option<CatalogInvalid>.None)
+        Wire.typescript(Option<CatalogNotFound>.None)
     ]
 }
 
@@ -33,6 +55,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     if args.len() == 2 && args[0] == "echo" {
         if args[1] == "job" { return echo<Job>()? }
         if args[1] == "job_result" { return echo<JobResult>()? }
+        if args[1] == "catalog_market" { return echo<CatalogMarket>()? }
+        if args[1] == "catalog_asset" { return echo<CatalogAsset>()? }
+        if args[1] == "catalog_portfolio" { return echo<CatalogPortfolio>()? }
+        if args[1] == "catalog_conflict" { return echo<CatalogConflict>()? }
     }
     std.sys.Stdio.eprintln(USAGE)
     2
