@@ -15,7 +15,7 @@ The package needs only `effect`. A browser can import it, since it loads neither
 
 1. Edit the Blood definition. A new type also needs a line in `declarations` in [`main.blood`](../packages/contracts/blood/main.blood), after the types it uses.
 2. Run `pnpm --filter @bloodstone/contracts run generate`.
-3. Commit `generated.ts`. The tests fail in CI if it differs from what Blood generates, or if a type is missing from `declarations`.
+3. Commit `generated.ts`. The tests fail if it differs from what Blood generates. A type missing from `declarations` fails only in CI, because that check is slow. To run it yourself, set `CI=true`.
 
 Each envelope starts with a `version` that accepts one number. **Any change to the shape of a persisted envelope needs a new version**, including an added field, because both sides refuse keys they do not know.
 

@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "build": "../../scripts/blood.sh build contracts.main -o packages/contracts/dist/contracts",
+    "build": "../../scripts/blood.sh build contracts.main --dev -o packages/contracts/dist/contracts",
     "generate": "pnpm run build && ./dist/contracts generate > src/generated.ts",
     "test": "pnpm run build && vp test run"
   },

@@ -240,23 +240,27 @@ test("the committed schemas are the ones Blood generates", async () => {
   expect(await readFile(here("../src/generated.ts"), "utf8")).toBe(contracts(["generate"]));
 });
 
-// Asking the compiler takes seconds, so this gets more than the default limit of five.
-test("every Wire type in the package is generated", { timeout: 60_000 }, () => {
-  // The compiler knows each implementation of a trait. It names this one `contracts.Wire_for_Job`.
-  const { status, stdout, stderr } = spawnSync(
-    here("../../../scripts/blood.sh"),
-    ["show", "--callers", "--kind", "impls", "contracts.Wire", "--json"],
-    { encoding: "utf8" },
-  );
-  expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
-  const { callers } = JSON.parse(stdout) as { callers: { name: string }[] };
-  const prefix = "contracts.Wire_for_";
-  const derived = callers.flatMap(({ name }) =>
-    name.startsWith(prefix) ? [name.slice(prefix.length)] : [],
-  );
-  // One that is missing here belongs in `declarations` in blood/main.blood.
-  expect(Object.keys(generated).sort()).toEqual(derived.sort());
-});
+// Asking the compiler takes about two seconds, so only CI does. To run it here, set `CI=true`.
+test.runIf(process.env.CI)(
+  "every Wire type in the package is generated",
+  { timeout: 60_000 },
+  () => {
+    // The compiler knows each implementation of a trait. It names this one `contracts.Wire_for_Job`.
+    const { status, stdout, stderr } = spawnSync(
+      here("../../../scripts/blood.sh"),
+      ["show", "--callers", "--kind", "impls", "contracts.Wire", "--json"],
+      { encoding: "utf8" },
+    );
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+    const { callers } = JSON.parse(stdout) as { callers: { name: string }[] };
+    const prefix = "contracts.Wire_for_";
+    const derived = callers.flatMap(({ name }) =>
+      name.startsWith(prefix) ? [name.slice(prefix.length)] : [],
+    );
+    // One that is missing here belongs in `declarations` in blood/main.blood.
+    expect(Object.keys(generated).sort()).toEqual(derived.sort());
+  },
+);
 
 test("the package loads with nothing but the language, without Wasm or a platform", async () => {
   const bundle = await rolldown({
