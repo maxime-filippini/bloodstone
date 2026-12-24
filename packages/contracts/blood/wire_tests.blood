@@ -1,0 +1,78 @@
+namespace contracts
+
+// The records of this package show what the deriver accepts. These are the types it refuses.
+
+priv fn named(name: str, shape: std.meta.DefShape) -> std.meta.DefInfo {
+    std.meta.DefInfo { name: name.clone(), has_origin: false, shape: shape.clone(), path: "app.${name}", generic_path: "", type_args: [] }
+}
+
+priv fn field(name: str) -> std.meta.Field {
+    std.meta.Field { name: name.clone(), ty: std.meta.Ty { id: 0 }, born: name.clone(), attrs: [], refined: .None }
+}
+
+/// Why `target` is refused, where type 0 is `node` and definition 1 is `other`.
+priv fn refusal(target: std.meta.DefShape, node: std.meta.TyNode, other: std.meta.DefInfo) -> str {
+    let s = std.meta.Schema {
+        target: std.meta.Def { id: 0 }
+        trait_def: std.meta.Def { id: 1 }
+        defs: [named("Record", target), other.clone()]
+        types: [node.clone(), .Str, .Scalar { kind: .F64 }, .Scalar { kind: .U32 }, .Scalar { kind: .U64 }]
+        implemented: []
+        uses: []
+    }
+    match derive_wire(s) { .Refuse { field: _, reason } => reason, _ => "accepted" }
+}
+
+priv fn record(fields: Vec<std.meta.Field>) -> std.meta.DefShape { .Struct { linear: false, fields: fields.clone() } }
+
+priv fn refused_type(node: std.meta.TyNode) -> str { refusal(record([field("x")]), node, named("Other", record([]))) }
+
+/// Why a field is refused whose type refines type `base` by `rule`.
+priv fn refused_rule(base: u64, rule: str) -> str {
+    let refined = std.meta.Refined { base: std.meta.Ty { id: base }, name: "Rule", rule: rule.clone(), holds: std.meta.Def { id: 1 } }
+    refusal(record([field("x")]), .Named { def: std.meta.Def { id: 1 }, args: [] }, named("Rule", .Refined { refined }))
+}
+
+priv fn refused_shape(target: std.meta.DefShape) -> str { refusal(target, .Str, named("Other", record([]))) }
+
+test "numbers that JavaScript or JSON would change are refused" {
+    assert refused_type(.Scalar { kind: .U64 }).contains("use `contracts.Quantity`")
+    assert refused_type(.Scalar { kind: .I64 }).contains("use `contracts.Quantity`")
+    assert refused_type(.Scalar { kind: .F64 }).contains("use `contracts.Finite`")
+    assert refused_type(.Scalar { kind: .F32 }).contains("only `f64` fractions")
+}
+
+test "types without a JSON form are refused" {
+    assert refused_type(.Tuple { items: [std.meta.Ty { id: 1 }] }).contains("no JSON form")
+    assert refused_type(.Slice { elem: std.meta.Ty { id: 1 } }).contains("no JSON form")
+    assert refused_type(.Unit).contains("no JSON form")
+}
+
+test "a private engine type and a recursive one are refused" {
+    assert refused_type(.Named { def: std.meta.Def { id: 1 }, args: [] }) == "`app.Other` does not derive `contracts.Wire`"
+    assert refused_type(.Named { def: std.meta.Def { id: 0 }, args: [] }).contains("recursive")
+}
+
+test "a rule without a TypeScript form is refused" {
+    assert refused_rule(3, "self % 2 == 0").contains("no TypeScript form")
+    assert refused_rule(3, "self >= 1 || self == 0").contains("no TypeScript form")
+    assert refused_rule(3, "self >= LIMIT").contains("no TypeScript form")
+    assert refused_rule(1, "self.len() == 3").contains("no TypeScript form")
+    assert refused_rule(3, "self == 1 && self >= 0").contains("whole rule")
+    assert refused_rule(4, "self <= 10").contains("use `contracts.Quantity`")
+}
+
+test "a fraction needs both bounds, because an infinity would be written as null" {
+    assert refused_rule(2, "self > 0.0").contains("needs both bounds")
+    assert refused_rule(2, "self < 1.0").contains("needs both bounds")
+}
+
+test "fields and variants that the two languages could read differently are refused" {
+    assert refused_shape(record([])).contains("needs a field")
+    assert refused_shape(record([std.meta.Field { private: true, ..field("x") }])).contains("private field")
+    assert refused_shape(record([std.meta.Field { default: .Computed, ..field("x") }])).contains("default")
+    assert refused_shape(record([field("_tag")])).contains("names the variant")
+    assert refused_shape(.Enum { linear: false, variants: [] }).contains("needs a variant")
+    let positional = std.meta.Variant { name: "Value", fields: [field("0")], attrs: [], positional: true }
+    assert refused_shape(.Enum { linear: false, variants: [positional] }).contains("name the fields")
+}

@@ -1,0 +1,60 @@
+namespace contracts
+
+pub type ResultVersion = u32 where self == 1
+
+/// What one job produced.
+@derive(Wire)
+pub struct JobResult {
+    pub version: ResultVersion
+    pub run: Name
+    pub portfolio: Name
+    /// The build of the engine that ran the job.
+    pub engine: Name
+    pub finished_at: Instant
+    pub outcome: Outcome
+}
+
+@derive(Wire)
+pub enum Outcome {
+    Complete { forecasts: Vec<ModelForecasts> }
+    Failed { error: JobError }
+}
+
+@derive(Wire)
+pub struct ModelForecasts {
+    pub model: Model
+    pub forecasts: Vec<Forecast>
+}
+
+/// The estimate made at the close of `origin` for the return ending on `target`, the next
+/// portfolio date. The latest origin has a null target.
+@derive(Wire)
+pub struct Forecast {
+    pub origin: CalendarDate
+    pub target: Option<CalendarDate>
+    pub quantile: Quantile
+}
+
+@derive(Wire, Copy)
+pub enum Quantile {
+    /// A signed return, so a loss is negative.
+    Value { value: Finite }
+    Missing { reason: MissingQuantile }
+}
+
+/// Why an origin has no quantile.
+@derive(Wire, Copy)
+pub enum MissingQuantile { InsufficientHistory, ZeroVolatility }
+
+/// Why a job has no result.
+@derive(Wire)
+pub enum JobError {
+    /// The engine does not know this version of the job.
+    UnsupportedVersion { found: u32 }
+    /// No provider symbol is registered for the asset.
+    MissingRoute { asset: Name }
+    /// No row of the series was accepted.
+    NoUsableObservations { subject: Name }
+    /// The engine stopped on a defect. Its instance was discarded.
+    EngineTrap
+}

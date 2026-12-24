@@ -1,0 +1,54 @@
+/// A development tool: writes the TypeScript schemas and lets the tests reach the Blood codecs.
+namespace contracts
+
+priv const USAGE: str = "usage: contracts generate | contracts echo job|job_result < LINES"
+
+priv const HEADER: str = "// Generated from packages/contracts/blood by `pnpm --filter @bloodstone/contracts run generate`.\n// Do not edit.\nimport { Schema } from \"effect\";\nimport * as Checks from \"./checks.ts\";\n"
+
+/// Every shared type, each one after the types it uses.
+priv fn declarations() -> Vec<str> {
+    [
+        Wire.typescript(Option<Interpolation>.None)
+        Wire.typescript(Option<Model>.None)
+        Wire.typescript(Option<Holding>.None)
+        Wire.typescript(Option<Snapshot>.None)
+        Wire.typescript(Option<Job>.None)
+        Wire.typescript(Option<MissingQuantile>.None)
+        Wire.typescript(Option<Quantile>.None)
+        Wire.typescript(Option<Forecast>.None)
+        Wire.typescript(Option<ModelForecasts>.None)
+        Wire.typescript(Option<JobError>.None)
+        Wire.typescript(Option<Outcome>.None)
+        Wire.typescript(Option<JobResult>.None)
+    ]
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "generate" {
+        std.sys.Stdio.write_out(HEADER)?
+        for text in declarations() { std.sys.Stdio.write_out("\n${text}")? }
+        return 0
+    }
+    if args.len() == 2 && args[0] == "echo" {
+        if args[1] == "job" { return echo<Job>()? }
+        if args[1] == "job_result" { return echo<JobResult>()? }
+    }
+    std.sys.Stdio.eprintln(USAGE)
+    2
+}
+
+/// Decodes one `T` per line of input and writes it again, or `!` and why Blood refused it.
+priv fn echo<T: std.Json>() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    let text = input.to_str() catch { std.Malformed { .. } => {
+        std.sys.Stdio.eprintln("the input is not UTF-8")
+        return 2
+    } }
+    for line in text.trim().lines() {
+        let answer = try { std.json.encode(std.json.decode<T>(line)?) } catch { bad => "!${bad.format()}" }
+        std.sys.Stdio.write_out("${answer}\n")?
+    }
+    0
+}

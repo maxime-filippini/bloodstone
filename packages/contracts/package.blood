@@ -1,0 +1,5 @@
+Package {
+    name: "contracts"
+    src: "blood"
+    entry: "contracts.main"
+}
