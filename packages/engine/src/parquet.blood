@@ -1,0 +1,394 @@
+/// A writer of flat Parquet files, with PLAIN values, no compression and one page for each column
+/// of a row group. It knows nothing of what the columns mean: `engine.dataset` declares them.
+///
+/// `File.new` works out where every byte goes without writing any row. So `File.read` can write any
+/// part of the file alone, in memory of the size of that part.
+///
+/// Format: https://github.com/apache/parquet-format
+namespace engine.parquet
+
+/// The last group of a file may have fewer.
+pub const ROWS_PER_GROUP: u64 = 16384
+
+/// One entry for each row. What a null row holds is ignored.
+pub enum Values {
+    /// Days since 1970-01-01.
+    Dates(Vec<i32>)
+    Integers(Vec<i64>)
+    Doubles(Vec<f64>)
+    /// Row i holds `words[codes[i]]`.
+    Texts { words: Vec<str>, codes: Vec<u8> }
+}
+
+pub struct Column {
+    pub name: str
+    pub values: Values
+    /// Whether each row has a value. `.None` for a column that cannot be null.
+    pub present: Option<Vec<bool>>
+}
+
+@derive(Copy, Eq)
+pub enum Error {
+    /// The columns differ in length.
+    UnevenColumns
+    /// A page would pass 2 GiB, or the file 4 GiB.
+    TooLarge
+}
+
+/// Everything about a file except its bytes.
+pub struct File {
+    priv columns: Vec<Column>
+    priv rows: u64
+    /// Group by group, each with its columns in order.
+    priv chunks: Vec<Chunk>
+    /// From the metadata to the end of the file.
+    priv footer: std.bytes.Bytes
+    priv size: u64
+}
+
+/// The page of one column in one row group.
+@derive(Copy)
+priv struct Chunk {
+    start: u64
+    /// Without the page header.
+    body: u64
+    /// With it.
+    size: u64
+}
+
+priv const MAGIC: str = "PAR1"
+
+/// The page sizes of the format are `i32`, and a Wasm host counts bytes in `u32`.
+priv const MAX_PAGE: u64 = 2147483647
+priv const MAX_FILE: u64 = 4294967295
+
+pub fn File.new(move columns: Vec<Column>, metadata: [(str, str)]) -> File fails { Error } {
+    let rows: u64 = if columns.is_empty() { 0 } else { columns[0].len() }
+    for c in columns {
+        let present = if c.present is .Some(p) { p.len() } else { rows }
+        if c.len() != rows || present != rows { fail Error.UnevenColumns }
+    }
+    let chunks: Vec<Chunk> = []
+    let at = MAGIC.len()
+    let from: u64 = 0
+    while from < rows {
+        let to = group_end(from, rows)
+        for c in columns {
+            let body = c.body_size(from, to)
+            let size = page_header(to - from, body).len() + body
+            if size > MAX_PAGE { fail Error.TooLarge }
+            chunks.push(Chunk { start: at, body, size })
+            at += size
+        }
+        from = to
+    }
+    let footer = footer(columns, rows, chunks, metadata)
+    let size = at + footer.len()
+    if size > MAX_FILE { fail Error.TooLarge }
+    File { columns, rows, chunks, footer, size }
+}
+
+pub fn File.size(f: File) -> u64 { f.size }
+
+/// At most `limit` bytes of the file, from `offset`. Empty at the end of the file and beyond.
+pub fn File.read(f: File, offset: u64, limit: u64) -> std.bytes.Bytes {
+    if offset >= f.size { return std.bytes.Bytes.new() }
+    let to = offset + std.num.min(limit, f.size - offset)
+    let part = Part {
+        from: offset, to, at: 0
+        out: std.bytes.Bytes.with_capacity(to - offset), pending: std.bytes.Bytes.new()
+    }
+    part.put(std.bytes.of_str(MAGIC))
+    for i in 0..f.chunks.len() {
+        let chunk = f.chunks[i]
+        if chunk.start >= to || chunk.start + chunk.size <= offset { part.at += chunk.size; continue }
+        let first = i / f.columns.len() * ROWS_PER_GROUP
+        let end = group_end(first, f.rows)
+        part.put(page_header(end - first, chunk.body))
+        f.columns[i % f.columns.len()].write(first, end, mut part)
+    }
+    part.put(f.footer)
+    part.out
+}
+
+priv fn group_end(from: u64, rows: u64) -> u64 { std.num.min(from + ROWS_PER_GROUP, rows) }
+
+/// Keeps the bytes of `from..to` out of all those written to it.
+priv struct Part {
+    from: u64
+    to: u64
+    /// Where the next byte is in the file.
+    at: u64
+    out: std.bytes.Bytes
+    /// Small values on their way to `put`.
+    pending: std.bytes.Bytes
+}
+
+priv fn Part.put(mut p: Part, bytes: [u8]) {
+    let end = p.at + bytes.len()
+    if p.at < p.to && end > p.from {
+        let skip: u64 = if p.from > p.at { p.from - p.at } else { 0 }
+        p.out.push_bytes(bytes[skip..std.num.min(end, p.to) - p.at])
+    }
+    p.at = end
+}
+
+priv fn Part.flush(mut p: Part) {
+    let pending = std.mem.take(mut p.pending)
+    p.put(pending)
+    pending.clear()
+    p.pending = pending
+}
+
+// Columns.
+
+priv fn Column.len(c: Column) -> u64 {
+    match c.values {
+        .Dates(xs) => xs.len()
+        .Integers(xs) => xs.len()
+        .Doubles(xs) => xs.len()
+        .Texts { codes, .. } => codes.len()
+    }
+}
+
+priv fn Column.has(c: Column, row: u64) -> bool {
+    if c.present is .Some(present) { present[row] } else { true }
+}
+
+/// The size of the page of rows `from..to`, without its header.
+priv fn Column.body_size(c: Column, from: u64, to: u64) -> u64 {
+    let size: u64 = 0
+    if c.present.is_some() {
+        let levels = (to - from + 7) / 8
+        size = 4 + varint_size(levels * 2 + 1) + levels
+    }
+    for row in from..to {
+        if !c.has(row) { continue }
+        size += match c.values {
+            .Dates(_) => 4
+            .Integers(_) => 8
+            .Doubles(_) => 8
+            .Texts { words, codes } => 4 + words[codes[row].to_u64()].len()
+        }
+    }
+    size
+}
+
+priv fn Column.write(c: Column, from: u64, to: u64, mut part: Part) {
+    if c.present is .Some(present) {
+        // Definition levels: one bit-packed run, with a bit for each row.
+        let levels = (to - from + 7) / 8
+        part.pending.push_u32_le((varint_size(levels * 2 + 1) + levels).to_u32())
+        push_varint(mut part.pending, levels * 2 + 1)
+        for group in 0..levels {
+            let bits: u8 = 0
+            let bit: u8 = 1
+            for row in from + group * 8..std.num.min(from + group * 8 + 8, to) {
+                if present[row] { bits = bits | bit }
+                bit = bit.wrapping_mul(2)
+            }
+            part.pending.push_byte(bits)
+        }
+    }
+    for row in from..to {
+        if !c.has(row) { continue }
+        match c.values {
+            .Dates(xs) => part.pending.push_u32_le(xs[row].to_u32())
+            .Integers(xs) => part.pending.push_u64_le(xs[row].to_u64())
+            .Doubles(xs) => part.pending.push_u64_le(xs[row].to_bits())
+            .Texts { words, codes } => {
+                let word: [u8] = words[codes[row].to_u64()]
+                part.pending.push_u32_le(word.len().to_u32())
+                part.pending.push_bytes(word)
+            }
+        }
+        if part.pending.len() >= 4096 { part.flush() }
+    }
+    part.flush()
+}
+
+// Metadata. The numbers are the field identifiers and enum values of `parquet.thrift`.
+
+priv const PLAIN: u64 = 0
+priv const RLE: u64 = 3
+
+priv fn page_header(rows: u64, body: u64) -> std.bytes.Bytes {
+    let t = Thrift.new()
+    t.integer(1, .I32, 0) // A data page.
+    t.integer(2, .I32, body)
+    t.integer(3, .I32, body) // Compressed.
+    let page = t.begin(5)
+    t.integer(1, .I32, rows)
+    t.integer(2, .I32, PLAIN)
+    t.integer(3, .I32, RLE) // Definition levels.
+    t.integer(4, .I32, RLE) // Repetition levels, which a flat column does not have.
+    t.end(page)
+    t.end(0)
+    t.out
+}
+
+priv fn footer(columns: [Column], rows: u64, chunks: [Chunk], metadata: [(str, str)]) -> std.bytes.Bytes {
+    let t = Thrift.new()
+    t.integer(1, .I32, 1) // The version of the format.
+    t.list(2, .Struct, columns.len() + 1)
+    let root = t.begin_item()
+    t.text(4, "schema")
+    t.integer(5, .I32, columns.len())
+    t.end(root)
+    for c in columns { schema_element(mut t, c) }
+    t.integer(3, .I64, rows)
+    t.list(4, .Struct, (rows + ROWS_PER_GROUP - 1) / ROWS_PER_GROUP)
+    let from: u64 = 0
+    while from < rows {
+        let to = group_end(from, rows)
+        let first = from / ROWS_PER_GROUP * columns.len()
+        let bytes: u64 = 0
+        let group = t.begin_item()
+        t.list(1, .Struct, columns.len())
+        for i in 0..columns.len() {
+            column_chunk(mut t, columns[i], chunks[first + i], to - from)
+            bytes += chunks[first + i].size
+        }
+        t.integer(2, .I64, bytes)
+        t.integer(3, .I64, to - from)
+        t.end(group)
+        from = to
+    }
+    t.list(5, .Struct, metadata.len())
+    for entry in metadata {
+        let pair = t.begin_item()
+        t.text(1, entry.0)
+        t.text(2, entry.1)
+        t.end(pair)
+    }
+    t.text(6, "bloodstone")
+    t.end(0)
+    let size = t.out.len()
+    t.out.push_u32_le(size.to_u32())
+    t.out.push_str(MAGIC)
+    t.out
+}
+
+priv fn physical_type(values: Values) -> u64 {
+    match values { .Dates(_) => 1, .Integers(_) => 2, .Doubles(_) => 5, .Texts { .. } => 6 }
+}
+
+priv fn schema_element(mut t: Thrift, c: Column) {
+    let element = t.begin_item()
+    t.integer(1, .I32, physical_type(c.values))
+    t.integer(3, .I32, if c.present.is_some() { 1 } else { 0 }) // Optional or required.
+    t.text(4, c.name)
+    match c.values {
+        .Dates(_) => logical_type(mut t, 6, 6)
+        .Texts { .. } => logical_type(mut t, 0, 1)
+        .Integers(_) => {}
+        .Doubles(_) => {}
+    }
+    t.end(element)
+}
+
+/// Says it twice: `converted` is for older readers.
+priv fn logical_type(mut t: Thrift, converted: u64, logical: u8) {
+    t.integer(6, .I32, converted)
+    let union = t.begin(10)
+    let variant = t.begin(logical)
+    t.end(variant)
+    t.end(union)
+}
+
+priv fn column_chunk(mut t: Thrift, c: Column, chunk: Chunk, rows: u64) {
+    let outer = t.begin_item()
+    t.integer(2, .I64, 0) // Deprecated, and 0 when the metadata is only here.
+    let metadata = t.begin(3)
+    t.integer(1, .I32, physical_type(c.values))
+    t.list(2, .I32, if c.present.is_some() { 2 } else { 1 })
+    t.item(PLAIN)
+    if c.present.is_some() { t.item(RLE) }
+    t.list(3, .Binary, 1)
+    t.text_item(c.name)
+    t.integer(4, .I32, 0) // Uncompressed.
+    t.integer(5, .I64, rows)
+    t.integer(6, .I64, chunk.size)
+    t.integer(7, .I64, chunk.size)
+    t.integer(9, .I64, chunk.start)
+    t.end(metadata)
+    t.end(outer)
+}
+
+/// The compact protocol of Thrift, for what Parquet metadata needs. No number here is negative, and
+/// no two fields in a row are more than 15 identifiers apart.
+priv struct Thrift {
+    out: std.bytes.Bytes
+    /// The last field written in the current struct.
+    field: u8
+}
+
+@derive(Copy)
+priv enum Kind { I32, I64, Binary, List, Struct }
+
+priv fn kind_code(k: Kind) -> u8 { match k { .I32 => 5, .I64 => 6, .Binary => 8, .List => 9, .Struct => 12 } }
+
+priv fn Thrift.new() -> Thrift { Thrift { out: std.bytes.Bytes.new(), field: 0 } }
+
+priv fn Thrift.header(mut t: Thrift, field: u8, kind: Kind) {
+    t.out.push_byte((field - t.field) * 16 + kind_code(kind))
+    t.field = field
+}
+
+priv fn Thrift.integer(mut t: Thrift, field: u8, kind: Kind, x: u64) {
+    t.header(field, kind)
+    t.item(x)
+}
+
+/// In zigzag encoding, which doubles a number that is not negative.
+priv fn Thrift.item(mut t: Thrift, x: u64) { push_varint(mut t.out, x * 2) }
+
+priv fn Thrift.text(mut t: Thrift, field: u8, text: str) {
+    t.header(field, .Binary)
+    t.text_item(text)
+}
+
+priv fn Thrift.text_item(mut t: Thrift, text: str) {
+    push_varint(mut t.out, text.len())
+    t.out.push_str(text)
+}
+
+priv fn Thrift.list(mut t: Thrift, field: u8, kind: Kind, len: u64) {
+    t.header(field, .List)
+    if len < 15 { t.out.push_byte(len.to_u8() * 16 + kind_code(kind)); return }
+    t.out.push_byte(240 + kind_code(kind))
+    push_varint(mut t.out, len)
+}
+
+/// Starts a struct. `end` takes the answer.
+priv fn Thrift.begin(mut t: Thrift, field: u8) -> u8 {
+    t.header(field, .Struct)
+    t.begin_item()
+}
+
+priv fn Thrift.begin_item(mut t: Thrift) -> u8 {
+    let outer = t.field
+    t.field = 0
+    outer
+}
+
+priv fn Thrift.end(mut t: Thrift, outer: u8) {
+    t.out.push_byte(0)
+    t.field = outer
+}
+
+priv fn push_varint(mut out: std.bytes.Bytes, x: u64) {
+    let rest = x
+    while rest >= 128 {
+        out.push_byte((rest % 128 + 128).to_u8())
+        rest = rest / 128
+    }
+    out.push_byte(rest.to_u8())
+}
+
+priv fn varint_size(x: u64) -> u64 {
+    let size: u64 = 1
+    let rest = x / 128
+    while rest > 0 { size += 1; rest = rest / 128 }
+    size
+}
