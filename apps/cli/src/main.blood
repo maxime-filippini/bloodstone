@@ -1,10 +1,12 @@
 namespace cli
 
-priv const USAGE: str = "usage: bloodstone is-date YEAR MONTH DAY"
+priv const USAGE: str = "usage: bloodstone is-date YEAR MONTH DAY | bloodstone plan|value < REQUEST"
 
-/// Exit status: 0 for a real date, 1 for an impossible one, 2 for bad usage.
+/// Exit status of `is-date`: 0 for a real date, 1 for an impossible one, 2 for bad usage.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
+    if args.len() == 1 && args[0] == "plan" { return answer { input => engine.valuation.plan_json(input) }? }
+    if args.len() == 1 && args[0] == "value" { return answer { input => engine.valuation.value_json(input) }? }
     if args.len() != 4 || args[0] != "is-date" { return usage() }
     let valid = try {
         let year = std.num.parse_u32(args[1])?
