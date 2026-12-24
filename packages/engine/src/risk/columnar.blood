@@ -1,0 +1,225 @@
+/// Columnar VaR forecasts over `columnar.DateColumn` and `columnar.Float64Column`,
+/// plus direct Parquet-to-forecast execution without row materialization.
+namespace engine.risk
+
+/// Columnar forecasts for one return series.
+///
+/// `reasons[i]` is 0 when `quantiles` holds a value, 1 for insufficient history, and 2 for zero
+/// volatility.
+pub struct ForecastColumns {
+    pub origins: columnar.DateColumn
+    pub quantiles: columnar.Float64Column
+    pub reasons: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub enum ParquetForecastError {
+    Parquet(columnar.parquet.Error)
+    Column(columnar.Error)
+    Risk(Error)
+    NullDate { at: u64 }
+}
+
+/// Computes one forecast per input date directly from Arrow-layout columns, without building
+/// per-row `DatedReturn` or `Forecast` vectors.
+pub fn Model.forecasts_columns(
+    m: Model, dates: columnar.DateColumn, returns: columnar.Float64Column
+) -> ForecastColumns fails { Error } {
+    let n = dates.len()
+    if returns.len() != n { fail Error.MisalignedForecast { at: std.num.min(n, returns.len()) } }
+    let quantiles: Vec<f64> = Vec.with_capacity(n)
+    let reasons: Vec<u8> = Vec.with_capacity(n)
+    for _ in 0..n {
+        quantiles.push(0.0)
+        reasons.push(0)
+    }
+    forecast_columns_into(
+        m, dates.raw_days(), returns.raw_values(), returns.validity(),
+        mut quantiles.slice_mut(0, n), mut reasons.slice_mut(0, n)
+    )?
+    let q_valid = columnar.ValidityBuilder.with_capacity(n)
+    for i in 0..n {
+        if reasons[i] == 0 { q_valid.push_valid() } else { q_valid.push_null() }
+    }
+    let q_col = columnar.Float64Column.from_parts(move quantiles, q_valid.finish()) catch {
+        _ => fail Error.MisalignedForecast { at: n }
+    }
+    let origins = columnar.DateColumn.from_days(dates.raw_days().to_vec())
+    ForecastColumns { origins: move origins, quantiles: move q_col, reasons: move reasons }
+}
+
+/// Writes VaR forecasts directly into caller-owned `quantiles` and `reasons` slices from raw
+/// columnar `days`, `returns`, and an Arrow validity bitmap. Zero intermediate row allocations.
+pub fn forecast_columns_into(
+    m: Model, days: [i32], returns: [f64], validity: columnar.Validity,
+    mut quantiles: [f64], mut reasons: [u8]
+) fails { Error } {
+    check_model(m)?
+    check_columns(days, returns, validity)?
+    match m {
+        .Historical { confidence, window, interpolation } =>
+            historical_columns(returns, validity, confidence, window, interpolation, mut quantiles, mut reasons)
+        .GaussianEwma { confidence, mean, decay, backcast } =>
+            gaussian_ewma_columns(returns, validity, confidence, mean, decay, backcast, mut quantiles, mut reasons)?
+    }
+}
+
+/// Reads only `date_col` and `return_col` from Parquet bytes and computes VaR forecasts directly
+/// on the resulting columns.
+pub fn forecast_parquet(
+    m: Model, file: [u8], date_col: str, return_col: str
+) -> ForecastColumns fails { ParquetForecastError } {
+    let cols: Vec<str> = [date_col.clone(), return_col.clone()]
+    let table = columnar.parquet.read_columns(file, cols.view_of()) catch {
+        e => fail ParquetForecastError.Parquet(e)
+    }
+    let dates = table.dates(date_col) catch { e => fail ParquetForecastError.Column(e) }
+    let returns = table.f64s(return_col) catch { e => fail ParquetForecastError.Column(e) }
+    if dates.null_count() > 0 {
+        for i in 0..dates.len() {
+            if !dates.is_valid(i) { fail ParquetForecastError.NullDate { at: i } }
+        }
+    }
+    let n = dates.len()
+    let quantiles: Vec<f64> = Vec.with_capacity(n)
+    let reasons: Vec<u8> = Vec.with_capacity(n)
+    for _ in 0..n {
+        quantiles.push(0.0)
+        reasons.push(0)
+    }
+    forecast_columns_into(
+        m, dates.raw_days(), returns.raw_values(), returns.validity(),
+        mut quantiles.slice_mut(0, n), mut reasons.slice_mut(0, n)
+    ) catch {
+        e => fail ParquetForecastError.Risk(e)
+    }
+    let q_valid = columnar.ValidityBuilder.with_capacity(n)
+    for i in 0..n {
+        if reasons[i] == 0 { q_valid.push_valid() } else { q_valid.push_null() }
+    }
+    let q_col = columnar.Float64Column.from_parts(move quantiles, q_valid.finish()) catch {
+        e => fail ParquetForecastError.Column(e)
+    }
+    let origins = columnar.DateColumn.from_days(dates.raw_days().to_vec())
+    ForecastColumns { origins: move origins, quantiles: move q_col, reasons: move reasons }
+}
+
+/// Deterministic little-endian binary encoding of `ForecastColumns`, shared by Wasm and the CLI:
+/// `[u32 count][i32 origins...][f64 quantiles...][u8 reasons...]`.
+pub fn encode_forecast_columns(fc: ForecastColumns) -> std.bytes.Bytes {
+    let n = fc.origins.len()
+    let out = std.bytes.Bytes.with_capacity(4 + n * 13)
+    out.push_u32_le(n.to_u32())
+    let days = fc.origins.raw_days()
+    for i in 0..n { out.push_u32_le(days[i].to_u32()) }
+    let qs = fc.quantiles.raw_values()
+    for i in 0..n {
+        let bits: u64 = if fc.reasons[i] == 0 { qs[i].to_bits() } else { 0 }
+        out.push_u64_le(bits)
+    }
+    out.push_bytes(fc.reasons.view_of())
+    out
+}
+
+priv fn check_columns(days: [i32], returns: [f64], validity: columnar.Validity) fails { Error } {
+    let n = days.len()
+    for i in 1..n {
+        if days[i] <= days[i - 1] { fail Error.UnorderedDate { at: i } }
+    }
+    if !validity.has_nulls() {
+        for i in 0..n {
+            if !std.f64.is_finite(returns[i]) { fail Error.NonFiniteReturn { at: i } }
+        }
+    } else {
+        for i in 0..n {
+            if validity.is_valid(i) && !std.f64.is_finite(returns[i]) {
+                fail Error.NonFiniteReturn { at: i }
+            }
+        }
+    }
+}
+
+priv fn historical_columns(
+    returns: [f64], validity: columnar.Validity, confidence: f64, window: u64,
+    interpolation: Interpolation, mut quantiles: [f64], mut reasons: [u8]
+) {
+    let n = returns.len()
+    // Fixed-size ring buffer for the last `window` valid observations (O(window) memory instead of O(n)).
+    let ring: Vec<f64> = Vec.with_capacity(window)
+    let ring_head: u64 = 0
+    let sorted: Vec<f64> = Vec.with_capacity(window)
+    let has_value = false
+    let current_q: f64 = 0.0
+    let all_valid = !validity.has_nulls()
+    for i in 0..n {
+        if all_valid || validity.is_valid(i) {
+            let x = returns[i]
+            if ring.len() < window {
+                ring.push(x)
+            } else {
+                let oldest = ring[ring_head]
+                ring[ring_head] = x
+                ring_head += 1
+                if ring_head == window { ring_head = 0 }
+                let _ = sorted.try_remove(sorted.view_of().partition_point { y => y < oldest })
+            }
+            sorted.push(x)
+            let at = sorted.len() - 1
+            while at > 0 && sorted[at - 1] > x {
+                sorted[at] = sorted[at - 1]
+                at -= 1
+            }
+            sorted[at] = x
+            if sorted.len() == window {
+                current_q = match interpolation {
+                    .Linear => linear_quantile(sorted, 1.0 - confidence)
+                }
+                has_value = true
+            }
+        }
+        if has_value {
+            quantiles[i] = current_q
+            reasons[i] = 0
+        } else {
+            quantiles[i] = 0.0
+            reasons[i] = 1
+        }
+    }
+}
+
+priv fn gaussian_ewma_columns(
+    returns: [f64], validity: columnar.Validity, confidence: f64, mean: f64, decay: f64,
+    backcast: u64, mut quantiles: [f64], mut reasons: [u8]
+) fails { Error } {
+    let n = returns.len()
+    let standard_quantile =
+        if confidence >= 0.5 { normal_quantile(1.0 - confidence) } else { -normal_quantile(confidence) }
+    let count: u64 = 0
+    let sum_of_squares: f64 = 0.0
+    let variance: f64 = 0.0
+    let all_valid = !validity.has_nulls()
+    for i in 0..n {
+        if all_valid || validity.is_valid(i) {
+            let x = returns[i]
+            count += 1
+            if count <= backcast {
+                sum_of_squares += x * x
+                variance = sum_of_squares / count.to_f64()
+            } else {
+                variance = decay * variance + (1.0 - decay) * (x * x)
+            }
+        }
+        if count < backcast {
+            quantiles[i] = 0.0
+            reasons[i] = 1
+        } else if variance == 0.0 {
+            quantiles[i] = 0.0
+            reasons[i] = 2
+        } else {
+            let value = mean + std.f64.sqrt(variance) * standard_quantile
+            if !std.f64.is_finite(value) { fail Error.NonFiniteQuantile { at: i } }
+            quantiles[i] = value
+            reasons[i] = 0
+        }
+    }
+}

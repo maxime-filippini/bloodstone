@@ -9,6 +9,7 @@
   },
   "devDependencies": {
     "@bloodstone/engine": "workspace:*",
+    "@duckdb/node-api": "catalog:",
     "vite-plus": "catalog:"
   }
 }

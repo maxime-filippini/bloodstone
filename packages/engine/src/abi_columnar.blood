@@ -1,0 +1,243 @@
+/// Wasm exports for columnar risk calculations and byte-slice Parquet reading.
+namespace engine.abi
+
+priv const PARQUET_ERROR: u32 = 20
+priv const COLUMN_ERROR: u32 = 21
+priv const NULL_DATE: u32 = 22
+priv const BAD_NAMES: u32 = 23
+
+priv fn parquet_refusal(e: engine.risk.ParquetForecastError) -> u32 {
+    match e {
+        .Parquet(_) => PARQUET_ERROR
+        .Column(_) => COLUMN_ERROR
+        .NullDate { .. } => NULL_DATE
+        .Risk(r) => refusal(r)
+    }
+}
+
+/// Columnar historical simulation directly over typed columns, without building `DatedReturn` or
+/// `Forecast` row structs. Same signature and codes as `forecast_historical`.
+@export("forecast_historical_columnar")
+pub fn forecast_historical_columnar(
+    days: [i32], returns: [f64], present: [u8], confidence: f64, window: u32
+    mut quantiles: [f64], mut reasons: [u8]
+) -> u32 {
+    let model = engine.risk.Model.Historical { confidence, window: window.to_u64(), interpolation: .Linear }
+    forecast_columnar(model, days, returns, present, mut quantiles, mut reasons)
+}
+
+/// Columnar Gaussian EWMA directly over typed columns. Same signature and codes as
+/// `forecast_gaussian_ewma`.
+@export("forecast_gaussian_ewma_columnar")
+pub fn forecast_gaussian_ewma_columnar(
+    days: [i32], returns: [f64], present: [u8], confidence: f64, mean: f64, decay: f64, backcast: u32
+    mut quantiles: [f64], mut reasons: [u8]
+) -> u32 {
+    let model = engine.risk.Model.GaussianEwma { confidence, mean, decay, backcast: backcast.to_u64() }
+    forecast_columnar(model, days, returns, present, mut quantiles, mut reasons)
+}
+
+priv fn forecast_columnar(
+    model: engine.risk.Model, days: [i32], returns: [f64], present: [u8]
+    mut quantiles: [f64], mut reasons: [u8]
+) -> u32 {
+    let n = days.len()
+    if returns.len() != n || present.len() != n || quantiles.len() != n || reasons.len() != n {
+        return WRONG_LENGTH
+    }
+    let validity = columnar.Validity.from_flags(present)
+    try {
+        engine.risk.forecast_columns_into(model, days, returns, validity, mut quantiles, mut reasons)?
+        0
+    } catch {
+        e => refusal(e)
+    }
+}
+
+/// Reads `date` and `value` from Parquet bytes, runs historical VaR on the resulting columns, and
+/// returns `engine.risk.encode_forecast_columns` via `result`.
+@export("forecast_parquet_historical")
+pub fn forecast_parquet_historical(
+    file: [u8], confidence: f64, window: u32, mut result: [u32]
+) -> u32 {
+    let model = engine.risk.Model.Historical { confidence, window: window.to_u64(), interpolation: .Linear }
+    let bytes = try {
+        let fc = engine.risk.forecast_parquet(model, file, "date", "value")?
+        engine.risk.encode_forecast_columns(fc)
+    } catch {
+        e => return parquet_refusal(e)
+    }
+    provide { Runtime } { provide { std.Unsafe } { return_bytes(bytes.view_of(), mut result) } }
+}
+
+/// Reads `date` and `value` from Parquet bytes, runs Gaussian EWMA VaR on the resulting columns,
+/// and returns `engine.risk.encode_forecast_columns` via `result`.
+@export("forecast_parquet_gaussian_ewma")
+pub fn forecast_parquet_gaussian_ewma(
+    file: [u8], confidence: f64, mean: f64, decay: f64, backcast: u32, mut result: [u32]
+) -> u32 {
+    let model = engine.risk.Model.GaussianEwma { confidence, mean, decay, backcast: backcast.to_u64() }
+    let bytes = try {
+        let fc = engine.risk.forecast_parquet(model, file, "date", "value")?
+        engine.risk.encode_forecast_columns(fc)
+    } catch {
+        e => return parquet_refusal(e)
+    }
+    provide { Runtime } { provide { std.Unsafe } { return_bytes(bytes.view_of(), mut result) } }
+}
+
+priv fn parquet_read_refusal(e: columnar.parquet.Error) -> u32 {
+    match e {
+        .ColumnNotFound { .. } | .DuplicateColumn { .. } | .ColumnError(_) => COLUMN_ERROR
+        _ => PARQUET_ERROR
+    }
+}
+
+/// Reads only the column names listed in `names_json` (a JSON string array) from Parquet bytes and
+/// returns the projected table encoded as JSON via `result`.
+@export("read_parquet_json")
+pub fn read_parquet_json(file: [u8], names_json: [u8], mut result: [u32]) -> u32 {
+    let names = try {
+        parse_names_json(names_json)?
+    } catch {
+        std.Malformed { .. } => return BAD_NAMES
+        std.json.Bad { .. } => return BAD_NAMES
+    }
+    let bytes = try {
+        let table = columnar.parquet.read_columns(file, names.view_of())?
+        encode_table_json(table)
+    } catch {
+        e => return parquet_read_refusal(e)
+    }
+    provide { Runtime } { provide { std.Unsafe } { return_bytes(bytes.view_of(), mut result) } }
+}
+
+priv fn parse_names_json(raw: [u8]) -> Vec<str> fails { std.Malformed, std.json.Bad } {
+    let text = std.text.from_utf8_slice(raw)?
+    let cursor = std.json.Cursor.new(text)
+    let names: Vec<str> = []
+    while cursor.next_elem()? is .Some(item) {
+        names.push(item.as_str()?)
+    }
+    names
+}
+
+/// Encodes a `columnar.Table` as JSON for interoperability checks against independent readers.
+pub fn encode_table_json(table: columnar.Table) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"rows\":")
+    out.push_u64(table.rows())
+    out.push_str(",\"columns\":[")
+    let cols = table.columns()
+    for ci in 0..cols.len() {
+        if ci > 0 { out.push_byte(',') }
+        let named = cols[ci]
+        out.push_str("{\"name\":")
+        push_json_str(mut out, named.name)
+        out.push_str(",\"type\":")
+        push_json_str(mut out, type_label(named.column.column_type()))
+        out.push_str(",\"nulls\":")
+        out.push_u64(named.column.null_count())
+        out.push_str(",\"values\":[")
+        match named.column {
+            .Date(c) => {
+                for i in 0..c.len() {
+                    if i > 0 { out.push_byte(',') }
+                    match c.date(i) {
+                        .Some(d) => {
+                            out.push_byte('"')
+                            push_date_iso(mut out, d)
+                            out.push_byte('"')
+                        }
+                        .None => out.push_str("null")
+                    }
+                }
+            }
+            .Float64(c) => {
+                for i in 0..c.len() {
+                    if i > 0 { out.push_byte(',') }
+                    match c.get(i) {
+                        .Some(x) => {
+                            if std.f64.is_finite(x) {
+                                out.push_str(std.text.show(x))
+                            } else {
+                                out.push_str("null")
+                            }
+                        }
+                        .None => out.push_str("null")
+                    }
+                }
+            }
+            .Int64(c) => {
+                for i in 0..c.len() {
+                    if i > 0 { out.push_byte(',') }
+                    match c.get(i) {
+                        .Some(x) => out.push_i64(x)
+                        .None => out.push_str("null")
+                    }
+                }
+            }
+            .Int32(c) => {
+                for i in 0..c.len() {
+                    if i > 0 { out.push_byte(',') }
+                    match c.get(i) {
+                        .Some(x) => out.push_i64(x.to_i64())
+                        .None => out.push_str("null")
+                    }
+                }
+            }
+            .Bool(c) => {
+                for i in 0..c.len() {
+                    if i > 0 { out.push_byte(',') }
+                    match c.get(i) {
+                        .Some(b) => out.push_str(if b { "true" } else { "false" })
+                        .None => out.push_str("null")
+                    }
+                }
+            }
+            .Text(c) => {
+                for i in 0..c.len() {
+                    if i > 0 { out.push_byte(',') }
+                    match c.get(i) {
+                        .Some(s) => push_json_str(mut out, s)
+                        .None => out.push_str("null")
+                    }
+                }
+            }
+        }
+        out.push_str("]}")
+    }
+    out.push_str("]}")
+    out
+}
+
+priv fn type_label(t: columnar.ColumnType) -> str {
+    match t {
+        .Date => "date"
+        .Float64 => "float64"
+        .Int64 => "int64"
+        .Int32 => "int32"
+        .Bool => "bool"
+        .Text => "text"
+    }
+}
+
+priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+}
+
+priv fn push_date_iso(mut out: std.bytes.Bytes, d: std.time.Date) {
+    push_padded(mut out, d.year.to_u64(), 4)
+    out.push_byte('-')
+    push_padded(mut out, d.month.to_u64(), 2)
+    out.push_byte('-')
+    push_padded(mut out, d.day.to_u64(), 2)
+}
+
+priv fn push_padded(mut out: std.bytes.Bytes, n: u64, width: u64) {
+    let digits = std.text.show(n)
+    if digits.len() < width {
+        for _ in 0..(width - digits.len()) { out.push_byte('0') }
+    }
+    out.push_str(digits)
+}

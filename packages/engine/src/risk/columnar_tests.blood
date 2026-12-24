@@ -1,0 +1,145 @@
+namespace engine.risk
+
+test "columnar forecasts match row-based forecasts on series.json" {
+    provide { std.sys.Host } {
+        let text = read_fixture("series.json")?
+        let rows = std.json.Cursor.new(text).field("rows")?
+        let dated: Vec<DatedReturn> = []
+        let db = columnar.DateBuilder.new()
+        let fb = columnar.Float64Builder.new()
+        while rows.next_elem()? is .Some(row) {
+            let date = std.time.parse_date(row.field("date")?.as_str()?)?
+            let value = row.opt_f64("return")?
+            dated.push(DatedReturn { date, value })
+            db.push_date(date)
+            match value {
+                .Some(x) => fb.push(x)
+                .None => fb.push_null()
+            }
+        }
+        let dates = db.finish()
+        let returns = fb.finish()
+        for id in ["historical", "ewma"] {
+            let model = policy_model(id)?
+            let row_out = model.forecasts(dated)?
+            let col_out = model.forecasts_columns(dates, returns)?
+            assert col_out.origins.len() == row_out.len()
+            assert col_out.quantiles.len() == row_out.len()
+            for i in 0..row_out.len() {
+                assert col_out.origins.day(i) == .Some(std.time.days_from_civil(row_out[i].origin).to_i32())
+                match row_out[i].quantile {
+                    .Value(w) => {
+                        assert col_out.reasons[i] == 0
+                        assert col_out.quantiles.get(i) is .Some(g) && g.to_bits() == w.to_bits()
+                    }
+                    .Missing(.InsufficientHistory) => {
+                        assert col_out.reasons[i] == 1
+                        assert col_out.quantiles.get(i) is .None
+                    }
+                    .Missing(.ZeroVolatility) => {
+                        assert col_out.reasons[i] == 2
+                        assert col_out.quantiles.get(i) is .None
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "columnar forecasts reject unordered dates and non-finite returns" {
+    let db = columnar.DateBuilder.new()
+    db.push(20000)
+    db.push(19999)
+    let fb = columnar.Float64Builder.new()
+    fb.push(0.01)
+    fb.push(0.02)
+    let m = Model.Historical { confidence: 0.99, window: 2, interpolation: .Linear }
+    assert (try m.forecasts_columns(db.finish(), fb.finish())) is .Err(.UnorderedDate { at: 1 })
+
+    let db2 = columnar.DateBuilder.new()
+    db2.push(20000)
+    db2.push(20001)
+    let fb2 = columnar.Float64Builder.new()
+    fb2.push(0.01)
+    fb2.push(std.f64.INFINITY)
+    assert (try m.forecasts_columns(db2.finish(), fb2.finish())) is .Err(.NonFiniteReturn { at: 1 })
+
+    // A null slot whose underlying raw value is non-finite must never be rejected.
+    let raw_vals: Vec<f64> = [0.01, std.f64.NAN]
+    let valid = columnar.Validity.from_flags([1u8, 0u8])
+    let col = columnar.Float64Column.from_parts(move raw_vals, move valid)?
+    let db3 = columnar.DateBuilder.new()
+    db3.push(20000)
+    db3.push(20001)
+    let out = m.forecasts_columns(db3.finish(), col)?
+    assert out.origins.len() == 2
+    assert out.reasons == [1u8, 1u8]
+}
+
+test "columnar allocates far less heap memory than row-based on 10,000 rows" {
+    let n: u64 = 10000
+    let days: Vec<i32> = Vec.with_capacity(n)
+    let vals: Vec<f64> = Vec.with_capacity(n)
+    let flags: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n {
+        days.push((5000 + i).to_i32())
+        if i % 50 == 17 {
+            vals.push(0.0)
+            flags.push(0)
+        } else {
+            vals.push((std.f64.sin(i.to_f64() * 0.173) + 0.5 * std.f64.cos(i.to_f64() * 0.419)) * 0.02)
+            flags.push(1)
+        }
+    }
+    let validity = columnar.Validity.from_flags(flags.view_of())
+    let ewma = Model.GaussianEwma { confidence: 0.99, mean: 0.0, decay: 0.94, backcast: 20 }
+    let hist = Model.Historical { confidence: 0.99, window: 250, interpolation: .Linear }
+
+    // Pre-allocate caller output buffers for columnar in-place measurement.
+    let q_out: Vec<f64> = Vec.with_capacity(n)
+    let r_out: Vec<u8> = Vec.with_capacity(n)
+    for _ in 0..n { q_out.push(0.0); r_out.push(0) }
+
+    // Row-based EWMA (mirrors abi.blood: dated_returns + Model.forecasts).
+    let b0 = std.perf.heap_bytes()
+    let series: Vec<DatedReturn> = Vec.with_capacity(n)
+    for i in 0..n {
+        let v: Option<f64> = if flags[i] == 0 { .None } else { .Some(vals[i]) }
+        series.push(DatedReturn { date: std.time.civil_from_days(days[i].to_i64()), value: v })
+    }
+    let row_ewma = ewma.forecasts(series)?
+    let bytes_row_ewma = std.perf.heap_bytes() - b0
+
+    // Columnar EWMA directly into caller buffers.
+    let b1 = std.perf.heap_bytes()
+    let a1 = std.perf.heap_allocs()
+    forecast_columns_into(
+        ewma, days.view_of(), vals.view_of(), validity,
+        mut q_out.slice_mut(0, n), mut r_out.slice_mut(0, n)
+    )?
+    let bytes_col_ewma = std.perf.heap_bytes() - b1
+    let allocs_col_ewma = std.perf.heap_allocs() - a1
+
+    // Row-based Historical.
+    let b2 = std.perf.heap_bytes()
+    let series2: Vec<DatedReturn> = Vec.with_capacity(n)
+    for i in 0..n {
+        let v: Option<f64> = if flags[i] == 0 { .None } else { .Some(vals[i]) }
+        series2.push(DatedReturn { date: std.time.civil_from_days(days[i].to_i64()), value: v })
+    }
+    let row_hist = hist.forecasts(series2)?
+    let bytes_row_hist = std.perf.heap_bytes() - b2
+
+    // Columnar Historical directly into caller buffers.
+    let b3 = std.perf.heap_bytes()
+    forecast_columns_into(
+        hist, days.view_of(), vals.view_of(), validity,
+        mut q_out.slice_mut(0, n), mut r_out.slice_mut(0, n)
+    )?
+    let bytes_col_hist = std.perf.heap_bytes() - b3
+
+    assert row_ewma.len() == n && row_hist.len() == n
+    assert bytes_row_ewma > 500000
+    assert bytes_col_ewma == 0 && allocs_col_ewma == 0
+    assert bytes_col_hist < bytes_row_hist / 50
+}

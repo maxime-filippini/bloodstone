@@ -43,7 +43,7 @@ pub struct Forecast {
 }
 
 /// Input the models refuse. `at` is the position of the first offending row.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Error {
     InvalidConfidence
     InvalidWindow

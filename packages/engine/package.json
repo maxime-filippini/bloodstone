@@ -11,6 +11,7 @@
     "test": "vp test run"
   },
   "devDependencies": {
+    "@duckdb/node-api": "catalog:",
     "vite-plus": "catalog:"
   }
 }

@@ -1,0 +1,22 @@
+/// How an export returns bytes. The caller passes `result`, two u32s, and a status comes back.
+/// On 0, `result` holds the pointer and length of a buffer the caller now owns: copy it, then
+/// `blood_free(pointer, length)`. On any other status there is nothing to free.
+namespace engine.abi
+
+pub const BAD_RESULT_SLOT: u32 = 1
+pub const OUT_OF_MEMORY: u32 = 2
+
+extern service Runtime {
+    fn alloc(size: std.ffi.CSize, align: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "blood_alloc";
+}
+
+/// Copies `bytes`, which must not be empty, into a buffer for the caller.
+pub fn return_bytes(bytes: [u8], mut result: [u32]) -> u32 needs { Runtime, std.Unsafe } {
+    if result.len() != 2 || bytes.is_empty() { return BAD_RESULT_SLOT }
+    let buffer = Runtime.alloc(std.ffi.CSize.from_u64(bytes.len()), std.ffi.CSize.from_u64(16))
+    if buffer.is_null() { return OUT_OF_MEMORY }
+    for i in 0..bytes.len() { buffer.write_at(i, bytes[i]) }
+    result[0] = buffer.raw().to_u32()
+    result[1] = bytes.len().to_u32()
+    0
+}

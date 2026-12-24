@@ -2,5 +2,5 @@ Package {
     name: "cli"
     src: "src"
     entry: "cli.main"
-    deps: [Dep { name: "engine" }]
+    deps: [Dep { name: "columnar" }, Dep { name: "engine", allow_ffi: true }]
 }

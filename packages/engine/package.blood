@@ -1,7 +1,19 @@
 Package {
     name: "engine"
     src: "src"
+    deps: [Dep { name: "columnar" }]
     ffi: Ffi {
-        symbols: ["is_calendar_date", "forecast_historical", "forecast_gaussian_ewma", "backtest_kupiec"]
+        symbols: [
+            "is_calendar_date"
+            "forecast_historical"
+            "forecast_gaussian_ewma"
+            "backtest_kupiec"
+            "blood_alloc"
+            "forecast_historical_columnar"
+            "forecast_gaussian_ewma_columnar"
+            "forecast_parquet_historical"
+            "forecast_parquet_gaussian_ewma"
+            "read_parquet_json"
+        ]
     }
 }

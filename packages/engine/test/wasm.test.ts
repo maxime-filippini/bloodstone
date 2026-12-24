@@ -17,8 +17,13 @@ test("the module exports its memory, the Blood runtime and the engine functions"
     "blood_alloc",
     "blood_free",
     "forecast_gaussian_ewma",
+    "forecast_gaussian_ewma_columnar",
     "forecast_historical",
+    "forecast_historical_columnar",
+    "forecast_parquet_gaussian_ewma",
+    "forecast_parquet_historical",
     "is_calendar_date",
     "memory",
+    "read_parquet_json",
   ]);
 });
