@@ -1,0 +1,23 @@
+{
+  "name": "@bloodstone/pipeline",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing/doubles.ts",
+    "./testing/fixture": "./src/testing/fixture.ts",
+    "./testing/probes": "./src/testing/probes.ts"
+  },
+  "scripts": {
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@bloodstone/contracts": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}
