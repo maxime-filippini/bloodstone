@@ -42,7 +42,7 @@ const MINUS_ONE = new Q(-1n);
 
 interface ObservationCase {
   id: string;
-  kind: "prices" | "fx" | "splits";
+  kind: "prices" | "fx_rates" | "splits";
   asOf: string;
   body: Record<string, unknown>[];
   expected: {
@@ -67,7 +67,7 @@ function normalize({ kind, asOf, body }: ObservationCase): ObservationCase["expe
     }
     if (row.close === null || row.close === undefined) return "missing_close";
     if (!isPositive(row.close)) return "invalid_close";
-    if (kind === "fx") return null;
+    if (kind === "fx_rates") return null;
     const prices = [row.open, row.high, row.low, row.adjusted_close];
     const volume = row.volume ?? 0;
     const valid =
@@ -75,11 +75,15 @@ function normalize({ kind, asOf, body }: ObservationCase): ObservationCase["expe
       (volume === 0 || isPositive(volume));
     return valid ? null : "invalid_field";
   };
+  const ratio = (row: Record<string, unknown>) => {
+    const [after = NaN, before = NaN] = String(row.split).split("/").map(Number);
+    return after / before;
+  };
   const content = (row: Record<string, unknown>) =>
-    kind === "fx"
+    kind === "fx_rates"
       ? String(row.close)
       : kind === "splits"
-        ? String(row.split)
+        ? String(ratio(row))
         : JSON.stringify([row.open, row.high, row.low, row.close, row.adjusted_close, row.volume]);
 
   const rejected: { index: number; reason: string }[] = [];

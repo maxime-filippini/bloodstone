@@ -1,0 +1,217 @@
+namespace engine.normalize
+
+priv const FIXTURE: str = "fixtures/financial/observations.json"
+
+priv fn day(text: str) -> std.time.Date fails { std.Malformed } { std.time.parse_date(text)? }
+
+/// Everything about a result except its values: `1 0 | 2 invalid_date, 3 missing_close | 1 after`.
+priv fn verdicts<T>(n: Normalized<T>) -> str {
+    let accepted: Vec<str> = []
+    for i in n.sources { accepted.push("$i") }
+    let rejected: Vec<str> = []
+    for r in n.summary.rejections { rejected.push("${r.index} ${reason_name(r.reason)}") }
+    "${std.text.join(accepted, " ")} | ${std.text.join(rejected, ", ")} | ${n.summary.after_cutoff} after"
+}
+
+priv fn reason_name(r: contracts.RejectionReason) -> str { std.json.encode(r).replace("\"", "") }
+
+priv fn judged(kind: str, document: [u8], as_of: std.time.Date) -> str {
+    try {
+        match kind {
+            "prices" => verdicts(prices(document, as_of)?)
+            "fx_rates" => verdicts(fx_rates(document, as_of)?)
+            "splits" => verdicts(splits(document, as_of)?)
+            _ => "unknown kind"
+        }
+    } catch { problem => std.json.encode(problem) }
+}
+
+priv fn judged_on(kind: str, document: str) -> str fails { std.Malformed } { judged(kind, document, day("2024-03-08")?) }
+
+priv fn expected_verdicts(want: std.json.Cursor) -> str fails { std.json.Bad } {
+    let accepted: Vec<str> = []
+    let indexes = want.field("accepted")?
+    while indexes.next_elem()? is .Some(i) { accepted.push("${i.as_u64()?}") }
+    let rejected: Vec<str> = []
+    let rows = want.field("rejected")?
+    while rows.next_elem()? is .Some(r) { rejected.push("${r.field("index")?.as_u64()?} ${r.field("reason")?.as_str()?}") }
+    "${std.text.join(accepted, " ")} | ${std.text.join(rejected, ", ")} | ${want.field("afterCutoff")?.as_u64()?} after"
+}
+
+priv fn request(series: str, as_of: str) -> str {
+    "{\"version\":1,\"policy\":1,\"provider\":\"eodhd\",\"series\":$series,\"as_of\":\"$as_of\"}"
+}
+
+priv fn series_json(kind: str) -> str {
+    if kind == "fx_rates" { r#"{"_tag":"fx_rates","base":"EUR","quote":"USD"}"# } else { "{\"_tag\":\"$kind\",\"asset\":\"ALFA\"}" }
+}
+
+/// The lines that `run` writes.
+priv fn lines_of(request: str, document: [u8]) -> Vec<str> fails { BadRequest, std.Malformed } {
+    run(request, document)?.to_str()?.lines()
+}
+
+test "every fixture case accepts, rejects and fails as reviewed" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text(FIXTURE)?
+        let cases = std.json.Cursor.new(text).field("cases")?
+        let seen: u64 = 0
+        while cases.next_elem()? is .Some(c) {
+            let kind = c.field("kind")?.as_str()?
+            let as_of = c.field("asOf")?.as_str()?
+            let body = c.field("body")?.raw()?
+            let want = c.field("expected")?
+            std.test.assert_eq(c.field("id")?.as_str()?, judged(kind, body, day(as_of)?), expected_verdicts(want)?)
+
+            let lines = lines_of(request(series_json(kind), as_of), body)?
+            let outcome = std.json.Cursor.new(lines[0]).field("outcome")?.field("_tag")?.as_str()?
+            assert outcome == (want.opt_str("failure")? ?? "accepted")
+            // Rows follow only an accepted document.
+            assert lines.len() == (if outcome == "accepted" { 2 } else { 1 })
+            seen += 1
+        }
+        assert seen >= 4
+    }
+}
+
+test "accepted prices keep their values and their nulls, in date order" {
+    let body = r#"[{"date":"2024-03-05","open":10,"high":12.5,"low":9,"close":11,"adjusted_close":5.5,"volume":700},{"date":"2024-03-04","close":10}]"#
+    let n = prices(body, day("2024-03-08")?)?
+    assert n.rows.len() == 2
+    let (first, second) = (n.rows[0], n.rows[1])
+    assert std.time.format_date(first.date) == "2024-03-04"
+    assert first.close == 10.0
+    assert first.open == .None && first.high == .None && first.low == .None
+    assert first.adjusted_close == .None && first.volume == .None
+    assert std.time.format_date(second.date) == "2024-03-05"
+    assert second.open == .Some(10.0) && second.high == .Some(12.5) && second.low == .Some(9.0)
+    assert second.close == 11.0 && second.adjusted_close == .Some(5.5) && second.volume == .Some(700.0)
+}
+
+test "a rate is the close, never its reciprocal, and the pair is the one requested" {
+    let body = r#"[{"date":"2024-03-04","close":1.25}]"#
+    assert fx_rates(body, day("2024-03-08")?)?.rows[0].rate == 1.25
+    let lines = lines_of(request(series_json("fx_rates"), "2024-03-08"), body)?
+    assert lines[1].contains(r#""base":"EUR","quote":"USD","rows":[{"date":"2024-03-04","rate":1.25}]"#)
+}
+
+test "a split gives new shares per old share" {
+    let n = splits(r#"[{"date":"2024-03-04","split":"3.000000/2.000000"}]"#, day("2024-03-08")?)?
+    assert n.rows[0].ratio == 1.5
+}
+
+/// One row, dated 2024-03-04, with `fields` after the date.
+priv fn single(kind: str, fields: str) -> str fails { std.Malformed } {
+    judged_on(kind, "[{\"date\":\"2024-03-04\"$fields}]")?
+}
+
+test "each value that is not the number a field needs is refused with its own reason" {
+    for x in ["0", "-1", "\"100\"", "true", "[1]", "{}", "1e999", "-1e999", "1e-999"] {
+        assert single("prices", ",\"close\":$x")? == " | 0 invalid_close | 0 after"
+        assert single("fx_rates", ",\"close\":$x")? == " | 0 invalid_close | 0 after"
+        assert single("prices", ",\"close\":1,\"adjusted_close\":$x")? == " | 0 invalid_field | 0 after"
+    }
+    for x in ["-1", "\"100\"", "true", "1e999"] {
+        assert single("prices", ",\"close\":1,\"volume\":$x")? == " | 0 invalid_field | 0 after"
+    }
+    for x in ["0", "0.5", "null"] { assert single("prices", ",\"close\":1,\"volume\":$x")? == "0 |  | 0 after" }
+    assert single("prices", "")? == " | 0 missing_close | 0 after"
+    assert single("prices", ",\"close\":null,\"open\":-1")? == " | 0 missing_close | 0 after"
+}
+
+test "a split needs two positive numbers" {
+    for x in ["\"2\"", "\"2/1/1\"", "\"2/0\"", "\"0/2\"", "\"-2/-1\"", "\"inf/1\"", "\"nan/1\"", "\"2/\"", "\"/\"", "\"a/b\"", "\"1e300/1e-300\"", "2", "null"] {
+        assert single("splits", ",\"split\":$x")? == " | 0 invalid_ratio | 0 after"
+    }
+    assert single("splits", "")? == " | 0 invalid_ratio | 0 after"
+}
+
+test "only a real date written YYYY-MM-DD is a date" {
+    for x in ["\"2023-02-29\"", "\"2024-13-01\"", "\"2024-3-4\"", "\"0000-01-01\"", "\"2024-03-04 \"", "\"2024-03-04T00:00:00\"", "\"\"", "20240304", "null"] {
+        assert judged_on("prices", "[{\"date\":$x,\"close\":1}]")? == " | 0 invalid_date | 0 after"
+    }
+    assert judged_on("prices", r#"[{"close":1}]"#)? == " | 0 invalid_date | 0 after"
+    assert judged_on("prices", r#"[{"date":"2024-02-29","close":1}]"#)? == "0 |  | 0 after"
+}
+
+test "an entry that is not a row is rejected alone" {
+    let body = r#"[null, {"date":"2024-03-04","close":1}, 5, [], "x", {}]"#
+    assert judged_on("prices", body)? == "1 | 0 invalid_date, 2 invalid_date, 3 invalid_date, 4 invalid_date, 5 invalid_date | 0 after"
+}
+
+test "a field written twice in a row has no single value" {
+    assert single("prices", ",\"close\":1,\"close\":1")? == " | 0 invalid_close | 0 after"
+    assert single("prices", ",\"close\":1,\"open\":1,\"open\":2")? == " | 0 invalid_field | 0 after"
+    assert single("splits", ",\"split\":\"2/1\",\"split\":\"2/1\"")? == " | 0 invalid_ratio | 0 after"
+    assert single("prices", ",\"date\":\"2024-03-05\",\"close\":1")? == " | 0 invalid_date | 0 after"
+    // Fields that are not read do not matter.
+    assert single("prices", ",\"close\":1,\"note\":1,\"note\":2")? == "0 |  | 0 after"
+}
+
+test "rows of one date agree when their canonical values do" {
+    let same = r#"[{"date":"2024-03-04","close":1.0,"open":null,"note":"a"},{"date":"2024-03-04","close":1}]"#
+    assert judged_on("prices", same)? == "0 | 1 duplicate_date | 0 after"
+    let fx = r#"[{"date":"2024-03-04","close":1,"open":3},{"date":"2024-03-04","close":1,"open":4}]"#
+    assert judged_on("fx_rates", fx)? == "0 | 1 duplicate_date | 0 after"
+    let splits = r#"[{"date":"2024-03-04","split":"2/1"},{"date":"2024-03-04","split":"4/2"}]"#
+    assert judged_on("splits", splits)? == "0 | 1 duplicate_date | 0 after"
+}
+
+test "one conflicting row removes every row of its date, and an invalid one removes only itself" {
+    let conflict = r#"[{"date":"2024-03-04","close":1},{"date":"2024-03-05","close":1},{"date":"2024-03-04","close":1},{"date":"2024-03-04","close":2}]"#
+    assert judged_on("fx_rates", conflict)? == "1 | 0 conflicting_date, 2 conflicting_date, 3 conflicting_date | 0 after"
+    let invalid = r#"[{"date":"2024-03-04","close":1},{"date":"2024-03-04","close":-1}]"#
+    assert judged_on("fx_rates", invalid)? == "0 | 1 invalid_close | 0 after"
+}
+
+test "rows after the cutoff are set aside before any other check" {
+    let body = r#"[{"date":"2024-03-08","close":1},{"date":"2024-03-09","close":1},{"date":"2024-03-09","close":null},{"date":"2024-03-32","close":1}]"#
+    assert judged_on("prices", body)? == "0 | 3 invalid_date | 2 after"
+}
+
+test "a document that cannot be read has no verdict on any row" {
+    let row = r#"{"date":"2024-03-04","close":1}"#
+    assert judged_on("prices", "[$row,")?.contains("invalid_json")
+    assert judged_on("prices", "[$row")?.contains("invalid_json")
+    assert judged_on("prices", "[$row] [$row]")? == r#"{"_tag":"invalid_json","offset":34}"#
+    assert judged_on("prices", "[$row,{\"date\":NaN}]")?.contains("invalid_json")
+    assert judged_on("prices", "<html></html>")? == r#"{"_tag":"invalid_json","offset":0}"#
+    assert judged_on("prices", "")? == r#"{"_tag":"invalid_json","offset":0}"#
+    let latin1: Vec<u8> = ['[', '"', 0xe9, '"', ']']
+    assert judged("prices", latin1, day("2024-03-08")?).contains("invalid_json")
+    assert judged_on("prices", r#"{"code":404,"message":"Ticker Not Found"}"#)? == r#"{"_tag":"not_an_array"}"#
+    assert judged_on("prices", "null")? == r#"{"_tag":"not_an_array"}"#
+}
+
+test "an empty list fails prices and rates, and is normal for splits" {
+    for kind in ["prices", "fx_rates"] {
+        let lines = lines_of(request(series_json(kind), "2024-03-08"), "[]")?
+        assert lines.len() == 1 && lines[0].contains("no_usable_observations")
+    }
+    let lines = lines_of(request(series_json("splits"), "2024-03-08"), "[]")?
+    assert lines.len() == 2 && lines[1].contains(r#""rows":[]"#)
+}
+
+test "the size of a document and of its report are bounded" {
+    let entries = std.bytes.Bytes.new()
+    entries.push_str("[0")
+    for _ in 1..MAX_ROWS { entries.push_str(",0") }
+    let full = entries.clone()
+    full.push_byte(']')
+    let n = prices(full, day("2024-03-08")?)?
+    assert n.summary.rows == 50_000 && n.summary.rejected == 50_000 && n.summary.rejected_by_reason.invalid_date == 50_000
+    assert n.summary.rejections.len() == 100 && n.summary.rejections[99].index == 99
+
+    entries.push_str(",0]")
+    assert judged("prices", entries, day("2024-03-08")?) == r#"{"_tag":"too_many_rows","limit":50000}"#
+
+    let spaces: Vec<u8> = Vec.filled(MAX_BYTES + 1, ' ')
+    assert judged("prices", spaces, day("2024-03-08")?) == r#"{"_tag":"too_many_bytes","limit":8388608}"#
+}
+
+test "a request that is not understood is refused before the document is read" {
+    let unread = (try run("{}", "[]")).err()
+    assert unread is .Some(.Unreadable { .. })
+    let other_policy = request(series_json("fx_rates"), "2024-03-08").replace("\"policy\":1", "\"policy\":2")
+    assert (try run(other_policy, "[]")).err() is .Some(.UnknownPolicy { found: 2 })
+}

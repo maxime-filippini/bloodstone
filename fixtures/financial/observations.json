@@ -145,7 +145,7 @@
     {
       "id": "fx",
       "shows": "Only the date and the close of an FX row matter.",
-      "kind": "fx",
+      "kind": "fx_rates",
       "asOf": "2024-03-06",
       "body": [
         {

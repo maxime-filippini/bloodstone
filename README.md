@@ -50,7 +50,7 @@ Commits and pull request titles use [Conventional Commits](https://www.conventio
 
 - For Blood, add the directory to `workspace.blood`. Give its `package.blood` a `src: "src"` line, because Blood refuses to load a directory containing pnpm's `node_modules` links.
 - For TypeScript, create `packages/<name>` or `apps/<name>` with a `package.json`. Refer to external dependencies as `catalog:` and to workspace ones as `workspace:*`. The build follows those links, so a package that imports `engine.wasm` must depend on `@bloodstone/engine`.
-- To export an engine function to Wasm, add it to `packages/engine/src/abi.blood`, to `ffi.symbols` in the manifest and to the export list in `packages/engine/test/wasm.test.ts`.
+- To export an engine function to Wasm, add it to a file of namespace `engine.abi` in `packages/engine/src`, to `ffi.symbols` in the manifest and to the export list in `packages/engine/test/wasm.test.ts`.
 
 ## Local reference repositories
 

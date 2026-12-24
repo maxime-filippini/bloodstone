@@ -1,22 +1,50 @@
 namespace cli
 
-priv const USAGE: str = "usage: bloodstone is-date YEAR MONTH DAY"
+priv const USAGE: str = "usage: bloodstone is-date YEAR MONTH DAY\n       bloodstone normalize REQUEST < DOCUMENT"
 
-/// Exit status: 0 for a real date, 1 for an impossible one, 2 for bad usage.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
-    if args.len() != 4 || args[0] != "is-date" { return usage() }
+    if args.len() == 4 && args[0] == "is-date" { return is_date(args[1], args[2], args[3])? }
+    if args.len() == 2 && args[0] == "normalize" { return normalize(args[1])? }
+    usage()
+}
+
+/// Exit status: 0 for a real date, 1 for an impossible one, 2 for bad usage.
+priv fn is_date(year: str, month: str, day: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let valid = try {
-        let year = std.num.parse_u32(args[1])?
-        let month = std.num.parse_u32(args[2])?
-        let day = std.num.parse_u32(args[3])?
-        engine.calendar.is_date(year, month, day)
+        engine.calendar.is_date(std.num.parse_u32(year)?, std.num.parse_u32(month)?, std.num.parse_u32(day)?)
     } catch {
         std.Malformed { .. } => return usage()
         std.Overflow { .. } => return usage()
     }
     std.sys.Stdio.write_out(if valid { "valid\n" } else { "invalid\n" })?
     if valid { 0 } else { 1 }
+}
+
+/// Writes the bytes that `engine.normalize.run` gives for a provider document on standard input.
+/// Exit status: 0, even for a document that fails, which the report says. 2 for a bad request.
+priv fn normalize(request: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let document = read_stdin()?
+    let output = engine.normalize.run(request, document) catch {
+        engine.normalize.BadRequest.Unreadable { offset } => {
+            std.sys.Stdio.eprintln("the request is not a NormalizationRequest, at byte $offset")
+            return 2
+        }
+        engine.normalize.BadRequest.UnknownPolicy { found } => {
+            std.sys.Stdio.eprintln("these rules are policy ${engine.normalize.POLICY}, not $found")
+            return 2
+        }
+    }
+    std.sys.Stdio.write_out(output)?
+    0
+}
+
+/// Everything on standard input, up to its end.
+priv fn read_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    // Each read appends one chunk to `input` and gives its length, which is 0 at the end.
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    input
 }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {

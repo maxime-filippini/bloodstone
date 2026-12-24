@@ -68,6 +68,13 @@ Rows after the cutoff are counted and set aside. Each remaining row gets the fir
 | `duplicate_date` | A repeat of an accepted row. The first one stays. |
 | `conflicting_date` | Valid rows with the same date and different contents. All of them are rejected, since nothing says which is right. |
 
+The table leaves these cases open, and the engine settles them as follows.
+
+- An entry of the array that is not an object has no date, so it is `invalid_date`.
+- Text is not a number, even `"100"`. The exception is a split, whose ratio is text such as `"2.000000/1.000000"`.
+- A field written twice in one row is invalid, with the reason for that field. Fields that are not used are ignored.
+- Two rows have the same contents when the values used from them are equal. Only the close counts for FX, and the ratio for a split.
+
 Sort accepted rows by date. Order in the source is not an error. A price or FX series with no accepted row fails with `no_usable_observations`. An empty list of splits is normal.
 
 ## Worked example

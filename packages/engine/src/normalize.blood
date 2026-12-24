@@ -1,0 +1,246 @@
+/// Provider documents to canonical rows, by the rules of "Accepting provider rows" in
+/// docs/CONVENTIONS.md. The documents are EODHD's: an array with one object per day.
+namespace engine.normalize
+
+/// The version of the financial conventions implemented here.
+pub const POLICY: u32 = 1
+
+/// A hundred years of daily prices take about 3 MB.
+pub const MAX_BYTES: u64 = 8_388_608
+/// A row for every day since 1900 makes 46,000.
+pub const MAX_ROWS: u64 = 50_000
+pub const MAX_LISTED_REJECTIONS: u64 = 100
+
+/// The accepted rows of a document that could be read, and what became of the others.
+pub struct Normalized<T> {
+    /// One per date, in date order.
+    pub rows: Vec<T>
+    /// The position in the document of each accepted row.
+    pub sources: Vec<u32>
+    pub summary: contracts.ObservationSummary
+}
+
+pub fn prices(document: [u8], as_of: std.time.Date) -> Normalized<engine.canonical.Price> fails { contracts.DocumentProblem } {
+    observations(document, as_of)?
+}
+
+/// The rate is the close. Its direction is the pair that was requested, which the document does not state.
+pub fn fx_rates(document: [u8], as_of: std.time.Date) -> Normalized<engine.canonical.FxRate> fails { contracts.DocumentProblem } {
+    observations(document, as_of)?
+}
+
+pub fn splits(document: [u8], as_of: std.time.Date) -> Normalized<engine.canonical.Split> fails { contracts.DocumentProblem } {
+    observations(document, as_of)?
+}
+
+/// What a kind of series reads from a provider row.
+priv trait Observation {
+    /// `date` has been read from the same row.
+    fn read(row: std.json.Cursor, date: std.time.Date) -> Self fails { contracts.RejectionReason }
+    /// Whether two valid rows of one date say the same.
+    fn agrees(a: Self, b: Self) -> bool
+}
+
+impl Observation for engine.canonical.Price {
+    fn read(row: std.json.Cursor, date: std.time.Date) -> engine.canonical.Price fails { contracts.RejectionReason } {
+        engine.canonical.Price {
+            date
+            close: close(row)?
+            open: positive(row, "open", .InvalidField)?
+            high: positive(row, "high", .InvalidField)?
+            low: positive(row, "low", .InvalidField)?
+            adjusted_close: positive(row, "adjusted_close", .InvalidField)?
+            volume: match number(row, "volume", .InvalidField)? {
+                .Some(x) => if x >= 0.0 { .Some(x) } else { fail contracts.RejectionReason.InvalidField }
+                .None => .None
+            }
+        }
+    }
+    fn agrees(a: engine.canonical.Price, b: engine.canonical.Price) -> bool {
+        a.close == b.close && a.open == b.open && a.high == b.high && a.low == b.low
+            && a.adjusted_close == b.adjusted_close && a.volume == b.volume
+    }
+}
+
+impl Observation for engine.canonical.FxRate {
+    fn read(row: std.json.Cursor, date: std.time.Date) -> engine.canonical.FxRate fails { contracts.RejectionReason } {
+        engine.canonical.FxRate { date, rate: close(row)? }
+    }
+    fn agrees(a: engine.canonical.FxRate, b: engine.canonical.FxRate) -> bool { a.rate == b.rate }
+}
+
+impl Observation for engine.canonical.Split {
+    fn read(row: std.json.Cursor, date: std.time.Date) -> engine.canonical.Split fails { contracts.RejectionReason } {
+        engine.canonical.Split { date, ratio: split_ratio(row) ?? fail contracts.RejectionReason.InvalidRatio }
+    }
+    fn agrees(a: engine.canonical.Split, b: engine.canonical.Split) -> bool { a.ratio == b.ratio }
+}
+
+@derive(Copy)
+priv struct Candidate<T> {
+    index: u32
+    day: i64
+    row: T
+}
+
+priv fn observations<T: Observation>(document: [u8], as_of: std.time.Date) -> Normalized<T> fails { contracts.DocumentProblem } {
+    let source = open_array(document)?
+    let last_day = std.time.days_from_civil(as_of)
+    let candidates: Vec<Candidate<T>> = []
+    let rejections: Vec<contracts.Rejection> = []
+    let after_cutoff: u32 = 0
+    let count: u32 = 0
+    while next(mut source)? is .Some(row) {
+        if count.to_u64() == MAX_ROWS { fail contracts.DocumentProblem.TooManyRows { limit: MAX_ROWS.to_u32() } }
+        let index = count
+        count += 1
+        let .Some(date) = row_date(row) else {
+            rejections.push(contracts.Rejection { index, reason: .InvalidDate })
+            continue
+        }
+        let day = std.time.days_from_civil(date)
+        if day > last_day { after_cutoff += 1; continue }
+        try { candidates.push(Candidate { index, day, row: T.read(row, date)? }) } catch {
+            reason => rejections.push(contracts.Rejection { index, reason })
+        }
+    }
+
+    // Equal dates stay in source order.
+    candidates.sort_by { a, b => a.day.cmp(b.day) }
+    let accepted = settle_dates(candidates, mut rejections)
+    let rows: Vec<T> = Vec.with_capacity(candidates.len())
+    let sources: Vec<u32> = Vec.with_capacity(candidates.len())
+    let at: u64 = 0
+    for c in move candidates {
+        if accepted[at] { sources.push(c.index); rows.push(c.row) }
+        at += 1
+    }
+    let summary = summarize(count, after_cutoff, rows.len().to_u32(), mut rejections)
+    Normalized { rows, sources, summary }
+}
+
+/// Whether each candidate is accepted. They are sorted by date, and the refused ones are added to `rejections`.
+priv fn settle_dates<T: Observation>(candidates: [Candidate<T>], mut rejections: Vec<contracts.Rejection>) -> Vec<bool> {
+    let accepted: Vec<bool> = Vec.with_capacity(candidates.len())
+    let first: u64 = 0
+    while first < candidates.len() {
+        let end = first + 1
+        let agree = true
+        while end < candidates.len() && candidates[end].day == candidates[first].day {
+            if !T.agrees(candidates[first].row, candidates[end].row) { agree = false }
+            end += 1
+        }
+        for i in first..end {
+            let keep = agree && i == first
+            accepted.push(keep)
+            if !keep {
+                let reason: contracts.RejectionReason = if agree { .DuplicateDate } else { .ConflictingDate }
+                rejections.push(contracts.Rejection { index: candidates[i].index, reason })
+            }
+        }
+        first = end
+    }
+    accepted
+}
+
+priv fn summarize(rows: u32, after_cutoff: u32, accepted: u32, mut rejections: Vec<contracts.Rejection>) -> contracts.ObservationSummary {
+    rejections.sort_by { a, b => a.index.cmp(b.index) }
+    let counts = contracts.RejectionCounts {
+        invalid_date: 0, missing_close: 0, invalid_close: 0, invalid_field: 0
+        invalid_ratio: 0, duplicate_date: 0, conflicting_date: 0
+    }
+    for r in rejections {
+        match r.reason {
+            .InvalidDate => { counts.invalid_date += 1 }
+            .MissingClose => { counts.missing_close += 1 }
+            .InvalidClose => { counts.invalid_close += 1 }
+            .InvalidField => { counts.invalid_field += 1 }
+            .InvalidRatio => { counts.invalid_ratio += 1 }
+            .DuplicateDate => { counts.duplicate_date += 1 }
+            .ConflictingDate => { counts.conflicting_date += 1 }
+        }
+    }
+    let rejected = rejections.len().to_u32()
+    rejections.truncate(MAX_LISTED_REJECTIONS)
+    contracts.ObservationSummary {
+        rows, accepted, rejected, after_cutoff, rejected_by_reason: counts, rejections: rejections.clone()
+    }
+}
+
+/// The document as an array, once all of it is known to be JSON. Reading the rows cannot fail after this.
+priv fn open_array(document: [u8]) -> std.json.Cursor fails { contracts.DocumentProblem } {
+    if document.len() > MAX_BYTES { fail contracts.DocumentProblem.TooManyBytes { limit: MAX_BYTES.to_u32() } }
+    let text = std.json.Cursor.new(document)
+    text.skip_value() catch { bad => fail contracts.DocumentProblem.InvalidJson { offset: bad.at.to_u32() } }
+    if !text.at_end() {
+        fail contracts.DocumentProblem.InvalidJson { offset: std.json.skip_ws(document, text.offset()).to_u32() }
+    }
+    let array = std.json.Cursor.new(document)
+    if !((try array.kind()).ok() is .Some(.Array)) { fail contracts.DocumentProblem.NotAnArray }
+    array
+}
+
+priv fn next(mut array: std.json.Cursor) -> Option<std.json.Cursor> fails { contracts.DocumentProblem } {
+    array.next_elem() catch { bad => fail contracts.DocumentProblem.InvalidJson { offset: bad.at.to_u32() } }
+}
+
+/// The value of `key`, or `.None` if it is absent or null. Fails if the row has the key twice,
+/// because nothing says which value is right.
+priv fn member(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { std.Malformed, std.json.Bad } {
+    let fields = row
+    let found = false
+    while fields.next_field()? is .Some(f) {
+        if !f.key_eq(key) { continue }
+        if found { fail std.Malformed { at: 0 } }
+        found = true
+    }
+    row.opt_field(key)?
+}
+
+/// The date of a row, or `.None` if it has no real one. A row that is not an object has none.
+priv fn row_date(row: std.json.Cursor) -> Option<std.time.Date> {
+    try {
+        let .Some(value) = member(row, "date")? else { return .None }
+        let text = value.as_str()?
+        if !contracts.is_calendar_date(text) { return .None }
+        .Some(std.time.parse_date(text)?)
+    } catch {
+        std.Malformed { .. } => .None
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// The finite number at `key`, or `.None` if it is absent or null. Text is not a number, even "100".
+priv fn number(row: std.json.Cursor, key: str, reason: contracts.RejectionReason) -> Option<f64> fails { contracts.RejectionReason } {
+    try {
+        if member(row, key)? is .Some(value) { .Some(value.as_f64()?) } else { .None }
+    } catch {
+        std.Malformed { .. } => fail reason
+        std.json.Bad { .. } => fail reason
+    }
+}
+
+priv fn positive(row: std.json.Cursor, key: str, reason: contracts.RejectionReason) -> Option<f64> fails { contracts.RejectionReason } {
+    let value = number(row, key, reason)?
+    if value is .Some(x) && x <= 0.0 { fail reason }
+    value
+}
+
+priv fn close(row: std.json.Cursor) -> f64 fails { contracts.RejectionReason } {
+    positive(row, "close", .InvalidClose)? ?? fail contracts.RejectionReason.MissingClose
+}
+
+/// Reads `"2.000000/1.000000"`, new shares over old shares.
+priv fn split_ratio(row: std.json.Cursor) -> f64 fails { std.Malformed, std.json.Bad } {
+    let .Some(value) = member(row, "split")? else { fail std.Malformed { at: 0 } }
+    let parts = value.as_str()?.split("/")
+    if parts.len() != 2 { fail std.Malformed { at: 0 } }
+    let new_shares = std.num.parse_f64(parts[0])?
+    let old_shares = std.num.parse_f64(parts[1])?
+    let ratio = new_shares / old_shares
+    // The ratio of two sound numbers can still be out of range.
+    for x in [new_shares, old_shares, ratio] {
+        if !(x > 0.0 && std.f64.is_finite(x)) { fail std.Malformed { at: 0 } }
+    }
+    ratio
+}
