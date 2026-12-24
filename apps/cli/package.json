@@ -8,7 +8,9 @@
     "test": "vp test run"
   },
   "devDependencies": {
+    "@bloodstone/contracts": "workspace:*",
     "@bloodstone/engine": "workspace:*",
+    "effect": "catalog:",
     "vite-plus": "catalog:"
   }
 }

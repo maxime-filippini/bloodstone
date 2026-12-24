@@ -1,0 +1,93 @@
+namespace engine.normalize
+
+/// Why nothing was normalized: the caller is wrong, not the document.
+@derive(Copy)
+pub enum BadRequest {
+    /// `offset` is the byte where the request stopped being a `contracts.NormalizationRequest`.
+    Unreadable { offset: u64 }
+    /// These rules are not the ones asked for.
+    UnknownPolicy { found: u32 }
+}
+
+/// Reads a document as `request`, the JSON of a `contracts.NormalizationRequest`, says.
+///
+/// Gives a `contracts.NormalizationReport` as one line of JSON. If its outcome is `accepted`,
+/// the `contracts.CanonicalRows` follow as a second line.
+pub fn run(request: [u8], document: [u8]) -> std.bytes.Bytes fails { BadRequest } {
+    let text = request.to_str() catch { std.Malformed { at } => fail BadRequest.Unreadable { offset: at } }
+    let asked = std.json.decode<contracts.NormalizationRequest>(text) catch { bad => fail BadRequest.Unreadable { offset: bad.at } }
+    if asked.policy != POLICY { fail BadRequest.UnknownPolicy { found: asked.policy } }
+    let as_of = std.time.parse_date(asked.as_of) catch { std.Malformed { at } => fail BadRequest.Unreadable { offset: at } }
+
+    let rows: Option<contracts.Observations> = .None
+    let outcome: contracts.NormalizationOutcome = try {
+        match asked.series {
+            .Prices { asset } => {
+                let found = prices(document, as_of)?
+                if !found.rows.is_empty() {
+                    rows = .Some(.Prices { asset: asset.clone(), rows: price_rows(found.rows) })
+                }
+                judge(found.summary, true)
+            }
+            .Fx { base, quote } => {
+                let found = rates(document, as_of)?
+                if !found.rows.is_empty() {
+                    rows = .Some(.Fx { base: base.clone(), quote: quote.clone(), rows: rate_rows(found.rows) })
+                }
+                judge(found.summary, true)
+            }
+            .Splits { asset } => {
+                let found = splits(document, as_of)?
+                rows = .Some(.Splits { asset: asset.clone(), rows: split_rows(found.rows) })
+                judge(found.summary, false)
+            }
+        }
+    } catch { problem => .UnreadableDocument { problem } }
+
+    let output = std.bytes.Bytes.new()
+    output.push_str(std.json.encode(contracts.NormalizationReport {
+        version: 1, policy: asked.policy, provider: asked.provider, series: asked.series.clone(), as_of: asked.as_of.clone(), outcome
+    }))
+    output.push_byte('\n')
+    if rows is .Some(observations) {
+        output.push_str(std.json.encode(contracts.CanonicalRows { version: 1, provider: asked.provider, observations }))
+        output.push_byte('\n')
+    }
+    output
+}
+
+priv fn judge(summary: contracts.ObservationSummary, needs_rows: bool) -> contracts.NormalizationOutcome {
+    if needs_rows && summary.accepted == 0 { .NoUsableObservations { summary: summary.clone() } }
+    else { .Accepted { summary: summary.clone() } }
+}
+
+priv fn date_text(d: std.time.Date) -> contracts.CalendarDate { contracts.CalendarDate(std.time.format_date(d)) }
+
+priv fn optional_price(x: Option<f64>) -> Option<contracts.PositiveFinite> {
+    if x is .Some(v) { .Some(contracts.PositiveFinite(v)) } else { .None }
+}
+
+priv fn price_rows(rows: [engine.canonical.Price]) -> Vec<contracts.PriceRow> {
+    let out: Vec<contracts.PriceRow> = Vec.with_capacity(rows.len())
+    for r in rows {
+        let volume: Option<contracts.NonnegativeFinite> = if r.volume is .Some(v) { .Some(contracts.NonnegativeFinite(v)) } else { .None }
+        out.push(contracts.PriceRow {
+            date: date_text(r.date)
+            open: optional_price(r.open), high: optional_price(r.high), low: optional_price(r.low)
+            close: contracts.PositiveFinite(r.close), adjusted_close: optional_price(r.adjusted_close), volume
+        })
+    }
+    out
+}
+
+priv fn rate_rows(rows: [engine.canonical.Rate]) -> Vec<contracts.RateRow> {
+    let out: Vec<contracts.RateRow> = Vec.with_capacity(rows.len())
+    for r in rows { out.push(contracts.RateRow { date: date_text(r.date), rate: contracts.PositiveFinite(r.rate) }) }
+    out
+}
+
+priv fn split_rows(rows: [engine.canonical.Split]) -> Vec<contracts.SplitRow> {
+    let out: Vec<contracts.SplitRow> = Vec.with_capacity(rows.len())
+    for r in rows { out.push(contracts.SplitRow { date: date_text(r.date), ratio: contracts.PositiveFinite(r.ratio) }) }
+    out
+}

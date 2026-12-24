@@ -20,5 +20,6 @@ test("the module exports its memory, the Blood runtime and the engine functions"
     "forecast_historical",
     "is_calendar_date",
     "memory",
+    "normalize_document",
   ]);
 });
