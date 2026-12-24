@@ -4,10 +4,14 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./engine.wasm": "./dist/engine.wasm"
+    "./engine.h": "./dist/engine.h",
+    "./engine.wasm": {
+      "types": "./engine.wasm.d.ts",
+      "default": "./dist/engine.wasm"
+    }
   },
   "scripts": {
-    "build": "../../scripts/blood.sh build engine --emit cdylib --target wasm32-unknown-unknown -o packages/engine/dist/engine.wasm",
+    "build": "../../scripts/blood.sh build engine --emit cdylib --target wasm32-unknown-unknown --emit-header packages/engine/dist/engine.h -o packages/engine/dist/engine.wasm",
     "test": "vp test run"
   },
   "devDependencies": {

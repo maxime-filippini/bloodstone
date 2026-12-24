@@ -1,0 +1,9 @@
+namespace probe
+
+/// The native twin of `probe_reply`: standard input to standard output.
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    std.sys.Stdio.write_out(reply(input))?
+    0
+}

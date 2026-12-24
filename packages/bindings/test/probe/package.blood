@@ -1,0 +1,9 @@
+Package {
+    name: "probe"
+    src: "src"
+    entry: "probe.main"
+    deps: [Dep { name: "engine", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["probe_reply", "probe_repeat", "probe_refuse", "probe_trap", "blood_alloc"]
+    }
+}

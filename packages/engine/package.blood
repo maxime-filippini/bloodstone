@@ -2,6 +2,6 @@ Package {
     name: "engine"
     src: "src"
     ffi: Ffi {
-        symbols: ["is_calendar_date", "forecast_historical", "forecast_gaussian_ewma", "backtest_kupiec"]
+        symbols: ["is_calendar_date", "forecast_historical", "forecast_gaussian_ewma", "backtest_kupiec", "blood_alloc"]
     }
 }

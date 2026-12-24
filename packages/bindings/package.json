@@ -1,0 +1,31 @@
+{
+  "name": "@bloodstone/bindings",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "workerd": "./src/index.ts",
+      "node": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "pnpm run build:wasm && pnpm run build:native",
+    "build:native": "../../scripts/blood.sh build probe.main --dev -o packages/bindings/dist/probe",
+    "build:wasm": "../../scripts/blood.sh build probe --emit cdylib --target wasm32-unknown-unknown --emit-header packages/bindings/dist/probe.h -o packages/bindings/dist/probe.wasm",
+    "generate": "pnpm --filter @bloodstone/engine run build && pnpm run build:wasm && node generate.ts",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@bloodstone/engine": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@alchemy.run/cloudflare-runtime": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
+    "rolldown": "catalog:",
+    "vite-plus": "catalog:",
+    "workerd": "catalog:"
+  }
+}
