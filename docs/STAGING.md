@@ -2,14 +2,14 @@
 
 Staging is one isolated copy of the service's infrastructure. It holds synthetic data only. The stack in [`infra/alchemy.run.ts`](../infra/alchemy.run.ts) refuses to deploy any stage except `staging`, so a production deployment needs a deliberate change.
 
-The Worker does not run the Blood engine yet. It serves a health check and a **probe**, a temporary Workflow in [`infra/src/workflows`](../infra/src/workflows/probe.ts). The probe is a smoke test for Workflows and the resources they bind to. It writes, reads and deletes one synthetic object and queries the database. Remove it, with its routes, once a real Workflow uses the same bindings.
+The Worker does not run the Blood engine yet. It serves a health check, the [catalog](CATALOG.md) and a **probe**, a temporary Workflow in [`infra/src/workflows`](../infra/src/workflows/probe.ts). The probe is a smoke test for Workflows and the resources they bind to. It writes, reads and deletes one synthetic object and queries the database. Remove it, with its routes, once a real Workflow uses the same bindings.
 
 ## What gets deployed
 
 | Resource | Purpose |
 | --- | --- |
 | `Service` | The Worker. It has a `workers.dev` address and no preview URLs or cron. |
-| `Database` | D1, empty until the catalog adds its migrations. |
+| `Database` | D1, with the tables of [`infra/migrations`](../infra/migrations). |
 | `Artifacts` | R2 bucket without a public address. |
 | `Probe` | The Workflow, started by hand. |
 | `Access` | Cloudflare Access application in front of every address of the Worker. |
@@ -24,9 +24,10 @@ Alchemy puts the stage and a random suffix in each name. Its state is in a store
 | `GET /health` | Yes | Yes | No |
 | `GET /probes/:id` | Yes | Yes | No |
 | `POST /probes` | No, 403 | Yes | No |
+| Every [catalog endpoint](CATALOG.md#endpoints) | No, 403 | Yes | No |
 | Anything else | No, 404 | No, 404 | No |
 
-An operator is a person whose address is in `ACCESS_ADMIN_EMAILS`. Routes and their roles are declared in [`routes.ts`](../infra/src/routes.ts).
+An operator is a person whose address is in `ACCESS_ADMIN_EMAILS`. Routes and their roles are declared in [`routes.ts`](../infra/src/routes.ts). An API endpoint without a role does not compile.
 
 Two checks stand in the way of a request. Cloudflare Access admits only the operators and the two tokens. The Worker then verifies the signature, issuer, audience and expiry of the token that Access adds, and maps the identity to a role. A request that somehow skips Access gets a 401. The Worker's check has no bypass. Local runs have no Access in front, so the tests sign tokens with their own keys.
 
@@ -54,6 +55,8 @@ pnpm run staging:verify
 ```
 
 The first command that needs state creates the state store, and that includes `staging:plan`. `staging:verify` checks the matrix from outside, the Worker's bindings and one probe run. It prints check names only, so its output is safe to publish. A new address takes a minute or so to reach all of Cloudflare's edge, and the script waits for that. The deploy output contains the Worker's address and resource names. Keep it private.
+
+`pnpm run staging:seed` then loads the [synthetic catalog](CATALOG.md#synthetic-data).
 
 ## Secrets
 
@@ -99,4 +102,4 @@ pass  bucket: no public address
 pass  cron and preview URLs: off
 ```
 
-Signing in as an operator in a browser was not part of this run.
+Signing in as an operator in a browser was not part of this run. It also predates the catalog, whose tables and endpoints have only run locally.

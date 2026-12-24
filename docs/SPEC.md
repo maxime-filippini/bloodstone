@@ -33,6 +33,7 @@ A developer can run this fixture offline, inspect the accepted and rejected rows
 | `packages/contracts` | Generated Effect Schemas, inferred TypeScript types and declared wire versions. Safe to import in a browser. |
 | `packages/bindings` | Worker-only Wasm import, memory ownership, checked exports and typed Effect errors. |
 | `packages/api` | Shared Effect HTTP endpoint declarations, response schemas and typed client. Keep credentials and platform bindings out of the client graph. |
+| `packages/catalog` | Catalog rules, D1 statements and test double behind one Effect service. No Alchemy dependencies. |
 | `packages/pipeline` | Effect program for a fixed sequence of named steps. Tests supply a local runner, fake clock, transport and stores. |
 | `infra` | Everything that depends on Alchemy: the stack, Worker entrypoints, D1, R2, Cloudflare Workflows, Access, cron and an optional container owner. |
 | `apps/web` | Later TypeScript operator UI. Owns forms and charts. Consumes the same API as other clients. |
@@ -134,6 +135,7 @@ Use Cloudflare Access for operator and service identities. Enforce authorization
 | Proposed endpoints | Permission and behavior |
 | --- | --- |
 | `POST /assets`, `GET /assets` | Admin registers or lists assets, symbols and routing. Conflicting identities return a conflict. |
+| `POST` and `GET` on `/providers`, `/routes` and `/markets` | Admin registers or lists providers, default routes, and markets with their closures. |
 | `POST /portfolios`, `GET /portfolios`, `GET /portfolios/:id` | Admin writes complete snapshots and inspects a portfolio's history. |
 | `POST /runs` | Admin starts a refresh or an explicit replay. Return 202, the run ID and a status URL. |
 | `GET /runs`, `GET /runs/:id` | Authorized run metadata, stage status, rejection counts and scoped failures. Paginate lists. |

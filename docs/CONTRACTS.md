@@ -42,6 +42,8 @@ Each envelope starts with a `version` that accepts one number. **Any change to t
 | `Instant` | Text | UTC with milliseconds, `2026-12-23T14:41:42.000Z` |
 | `Currency` | Text | Three capital letters |
 | `Name` | Text | Anything except empty text |
+| `CatalogId` | Text | 1 to 64 letters, digits, `.`, `_` or `-`, the first one a letter or digit. Safe in a URL or a storage key. |
+| `CatalogText` | Text | Anything without control characters, except empty text |
 | `Finite`, `Fraction` | A number | Finite, or strictly between 0 and 1 |
 
 A rule may also call a function, as `Quantity` calls `is_quantity`. Its TypeScript twin, `isQuantity`, is written by hand in [`checks.ts`](../packages/contracts/src/checks.ts).
@@ -66,4 +68,4 @@ Blood is authoritative. A value that passes its schema can still be refused by t
 | A nullable key that is missing | Reads null | Refuses |
 | Half of a surrogate pair in text | Replaces it with U+FFFD | Keeps it |
 
-A schema describes one value at a time, so it says nothing about rules that span several. Unique snapshot dates, one holding per asset, forecasts in date order and known assets are for the engine to check. Those checks arrive with the [planner](https://github.com/maxime-filippini/bloodstone/issues/8).
+A schema describes one value at a time, so it says nothing about rules that span several. Unique snapshot dates, one holding per asset, forecasts in date order and known assets are for the engine to check. The [catalog](CATALOG.md) checks them when a portfolio is registered. The engine's own checks arrive with the [planner](https://github.com/maxime-filippini/bloodstone/issues/8).
