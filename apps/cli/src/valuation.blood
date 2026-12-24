@@ -3,8 +3,7 @@ namespace cli
 /// Reads a JSON request from standard input and writes the engine's result. A refusal is part of
 /// the result, so the exit status is 0 for one too.
 priv fn answer(run: |[u8]| -> str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let input = std.bytes.Bytes.new()
-    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    let input = read_stdin()?
     std.sys.Stdio.write_out("${run(input)}\n")?
     0
 }

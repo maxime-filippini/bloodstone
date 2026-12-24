@@ -88,7 +88,7 @@ priv fn to_contract(date: std.time.Date) -> contracts.CalendarDate { date_of(std
 priv fn read_observations(request: contracts.ReturnsRequest) -> Observations fails { contracts.RequestError } {
     let prices: Map<str, Vec<engine.canonical.Price>> = Map.new()
     let splits: Map<str, Vec<engine.canonical.Split>> = Map.new()
-    let rates: Map<str, Vec<engine.canonical.Rate>> = Map.new()
+    let rates: Map<str, Vec<engine.canonical.FxRate>> = Map.new()
     for series in request.prices {
         let name = contracts.Series.Prices { asset: series.asset.clone() }
         if prices.contains(plain(series.asset)) { fail contracts.RequestError.DuplicateSeries { series: name } }
@@ -117,11 +117,11 @@ priv fn read_observations(request: contracts.ReturnsRequest) -> Observations fai
     for series in request.rates {
         let name = rates_of(series.pair)
         if rates.contains(pair_name(series.pair)) { fail contracts.RequestError.DuplicateSeries { series: name } }
-        let rows: Vec<engine.canonical.Rate> = Vec.with_capacity(series.rows.len())
+        let rows: Vec<engine.canonical.FxRate> = Vec.with_capacity(series.rows.len())
         for row in series.rows {
             let date = read_date(row.date)
             if !rows.is_empty() && !is_after(date, rows[rows.len() - 1].date) { fail unordered(name, row.date) }
-            rows.push(engine.canonical.Rate { date, rate: row.rate })
+            rows.push(engine.canonical.FxRate { date, rate: row.rate })
         }
         rates.insert(pair_name(series.pair), rows)
     }

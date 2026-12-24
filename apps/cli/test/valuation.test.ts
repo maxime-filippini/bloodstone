@@ -217,7 +217,9 @@ test("a batch gives each portfolio what it gets alone, and one refusal stops no 
 test("every series of a plan can be asked for as it stands", () => {
   const { plan } = requests(cases.find(({ id }) => id === "two-security-week")!);
   const { series } = both<Planned>("plan", plan).outcome;
-  expect(new Set(series.map(({ _tag }) => _tag))).toEqual(new Set(["prices", "splits", "fx"]));
+  expect(new Set(series.map(({ _tag }) => _tag))).toEqual(
+    new Set(["prices", "splits", "fx_rates"]),
+  );
   for (const wanted of series) {
     const request = { version: 1, policy: 1, provider: "eodhd", series: wanted, as_of: plan.as_of };
     const { status, stdout } = spawnSync(bloodstone, ["normalize", JSON.stringify(request)], {

@@ -45,7 +45,7 @@ pub fn required_series(plan: contracts.Plan) -> Vec<contracts.Series> {
 
 /// The series of a pair's rates.
 priv fn rates_of(pair: contracts.Pair) -> contracts.Series {
-    .Fx { base: pair.base.clone(), quote: pair.quote.clone() }
+    .FxRates { base: pair.base.clone(), quote: pair.quote.clone() }
 }
 
 /// `EUR/USD`, the number of USD that one EUR buys.
@@ -61,7 +61,7 @@ priv fn series_name(series: contracts.Series) -> str {
     match series {
         .Prices { asset } => "prices ${plain(asset)}"
         .Splits { asset } => "splits ${plain(asset)}"
-        .Fx { base, quote } => "rates ${rate_name(base, quote)}"
+        .FxRates { base, quote } => "rates ${rate_name(base, quote)}"
     }
 }
 

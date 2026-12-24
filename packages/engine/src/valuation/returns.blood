@@ -7,7 +7,7 @@ pub struct Observations {
     pub prices: Map<str, Vec<engine.canonical.Price>>
     pub splits: Map<str, Vec<engine.canonical.Split>>
     /// By `pair_name`.
-    pub rates: Map<str, Vec<engine.canonical.Rate>>
+    pub rates: Map<str, Vec<engine.canonical.FxRate>>
 }
 
 pub struct Valuation {

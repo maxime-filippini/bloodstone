@@ -240,8 +240,8 @@ priv fn quotes(closes: Vec<f64>) -> Vec<engine.canonical.Price> {
     rows
 }
 
-priv fn rates(values: Vec<f64>) -> Vec<engine.canonical.Rate> {
-    quotes(values).map { q => engine.canonical.Rate { date: q.date, rate: q.close } }
+priv fn rates(values: Vec<f64>) -> Vec<engine.canonical.FxRate> {
+    quotes(values).map { q => engine.canonical.FxRate { date: q.date, rate: q.close } }
 }
 
 /// Every weekday from 1 to 15 March, so with a row for ALFA on the 7th, when SOUTH is closed.
@@ -252,7 +252,7 @@ priv fn market_data() -> Observations {
     prices.insert("GAMA", quotes([20.0, 21.0, 20.0, 22.0, 23.0, 22.0, 21.0, 22.0, 24.0, 23.0, 25.0]))
     let splits: Map<str, Vec<engine.canonical.Split>> = Map.new()
     for asset in ["ALFA", "BETA", "GAMA"] { splits.insert(asset.clone(), []) }
-    let fixings: Map<str, Vec<engine.canonical.Rate>> = Map.new()
+    let fixings: Map<str, Vec<engine.canonical.FxRate>> = Map.new()
     fixings.insert("EUR/USD", rates([1.09, 1.1, 1.12, 1.1, 1.12, 1.11, 1.12, 1.13, 1.12, 1.1, 1.09]))
     fixings.insert("USD/EUR", rates([0.92, 0.91, 0.89, 0.91, 0.89, 0.9, 0.89, 0.88, 0.89, 0.91, 0.92]))
     fixings.insert("USD/GBP", rates([0.8, 0.79, 0.78, 0.79, 0.8, 0.81, 0.8, 0.79, 0.78, 0.8, 0.81]))
@@ -449,7 +449,7 @@ test "a closure of the FX calendar carries the rate, for 14 days at most" {
     data.prices.insert("BETA", [
         quote("2024-03-15", 89.0, .Some(89.0)), quote("2024-03-18", 90.0, .Some(90.0)), quote("2024-03-19", 91.0, .Some(91.0))
     ])
-    data.rates.insert("EUR/USD", [engine.canonical.Rate { date: civil("2024-03-04"), rate: 1.1 }])
+    data.rates.insert("EUR/USD", [engine.canonical.FxRate { date: civil("2024-03-04"), rate: 1.1 }])
     let got = describe(plan, value(plan, data)?)
     assert is_close(got.returns[0], 0.01)
     assert got.returns[1].value is .Withheld { reasons } && reasons == [contracts.WithheldReason.StaleFx]

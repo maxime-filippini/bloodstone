@@ -76,7 +76,7 @@ The summary counts every rejected row by reason and lists the first 100 with the
 The native CLI writes the same bytes.
 
 ```sh
-bloodstone normalize '{"version":1,"policy":1,"provider":"eodhd","series":{"_tag":"fx","base":"EUR","quote":"USD"},"as_of":"2024-03-08"}' < document.json
+bloodstone normalize '{"version":1,"policy":1,"provider":"eodhd","series":{"_tag":"fx_rates","base":"EUR","quote":"USD"},"as_of":"2024-03-08"}' < document.json
 ```
 
 ## Where the two sides differ

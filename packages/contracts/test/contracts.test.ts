@@ -116,7 +116,7 @@ const catalog = {
   markets: [{ market: "SOUTH", calendar }],
 };
 const pair = { base: "EUR", quote: "USD" };
-const fxSeries = { _tag: "fx", ...pair };
+const fxSeries = { _tag: "fx_rates", ...pair };
 const snapshots = [{ date: "2024-03-04", holdings: [security("10"), cash("500")] }];
 const planRequest = {
   version: 1,

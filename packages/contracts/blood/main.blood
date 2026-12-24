@@ -31,7 +31,7 @@ priv fn declarations() -> Vec<str> {
         Wire.typescript(Option<NormalizationOutcome>.None)
         Wire.typescript(Option<NormalizationReport>.None)
         Wire.typescript(Option<PriceRow>.None)
-        Wire.typescript(Option<RateRow>.None)
+        Wire.typescript(Option<FxRateRow>.None)
         Wire.typescript(Option<SplitRow>.None)
         Wire.typescript(Option<Observations>.None)
         Wire.typescript(Option<CanonicalRows>.None)

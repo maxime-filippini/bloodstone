@@ -78,7 +78,9 @@ const requestFor = (kind: Kind, asOf: string) =>
     policy: 1,
     provider: "eodhd",
     series:
-      kind === "fx" ? { _tag: kind, base: "EUR", quote: "USD" } : { _tag: kind, asset: "ALFA" },
+      kind === "fx_rates"
+        ? { _tag: kind, base: "EUR", quote: "USD" }
+        : { _tag: kind, asset: "ALFA" },
     as_of: asOf,
   } satisfies NormalizationRequest);
 
@@ -123,7 +125,7 @@ const { cases } = JSON.parse(
 
 const canonicalRow = (kind: Kind, { date, split, ...row }: Bar) => {
   if (kind === "prices") return { date, ...row };
-  if (kind === "fx") return { date, rate: row.close };
+  if (kind === "fx_rates") return { date, rate: row.close };
   const [after, before] = String(split).split("/").map(Number);
   return { date, ratio: after! / before! };
 };

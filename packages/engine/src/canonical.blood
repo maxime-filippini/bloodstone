@@ -15,7 +15,7 @@ pub struct Price {
 
 /// Units of the quote currency that one unit of the base currency buys.
 @derive(Copy)
-pub struct Rate {
+pub struct FxRate {
     pub date: std.time.Date
     pub rate: f64
 }
