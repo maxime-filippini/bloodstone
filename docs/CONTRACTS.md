@@ -43,7 +43,7 @@ Each envelope starts with a `version` that accepts one number. **Any change to t
 | `Currency` | Text | Three capital letters |
 | `Name` | Text | Anything except empty text |
 | `Finite`, `Fraction` | A number | Finite, or strictly between 0 and 1 |
-| `PositiveFinite` | A number | Finite and above 0. It is in [`valuation.blood`](../packages/contracts/blood/valuation.blood). |
+| `PositiveFinite`, `NonnegativeFinite` | A number | Finite, and above 0 or at least 0 |
 
 A rule may also call a function, as `Quantity` calls `is_quantity`. Its TypeScript twin, `isQuantity`, is written by hand in [`checks.ts`](../packages/contracts/src/checks.ts).
 
@@ -55,6 +55,29 @@ The Blood build stops, naming the field, on anything the two languages could rea
 - A refined `f64` without both bounds, and any rule without a TypeScript form
 - Private fields, field defaults, variants with unnamed fields, and recursive or generic types
 - A type that does not derive `Wire`, which keeps the engine's own types private
+
+## Normalizing a provider document
+
+The export `normalize_document` takes two byte inputs, a `NormalizationRequest` and the provider's document exactly as it was received. The caller names the FX pair it asked for, because the document does not state it. Normalization never inverts a rate.
+
+The result is one or two lines of UTF-8 JSON. Neither holds a line break, so a host can split them at the first newline without decoding a row.
+
+1. A `NormalizationReport`, always.
+2. The `CanonicalRows`, only when the outcome is `accepted`.
+
+| Outcome | Meaning |
+| --- | --- |
+| `accepted` | At least one row was accepted, or the series is a list of splits, which may be empty. |
+| `no_usable_observations` | A readable price or FX document without one accepted row. The summary says why. |
+| `unreadable_document` | Invalid JSON, not an array, or over a limit. No row was judged. |
+
+The summary counts every rejected row by reason and lists the first 100 with their source index. A document may have 8 MiB and 50,000 rows. All three outcomes return status 0. [`abi_bytes.blood`](../packages/engine/src/abi_bytes.blood) explains statuses 1 and 2 and who frees the result. Status 3 means that the request could not be read, and 4 that the engine does not know its policy version.
+
+The native CLI writes the same bytes.
+
+```sh
+bloodstone normalize '{"version":1,"policy":1,"provider":"eodhd","series":{"_tag":"fx","base":"EUR","quote":"USD"},"as_of":"2024-03-08"}' < document.json
+```
 
 ## Where the two sides differ
 

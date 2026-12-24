@@ -11,7 +11,7 @@ The records are [contracts](../packages/contracts/blood/valuation.blood). The CL
 
 ## The plan
 
-- A request holds portfolios and one catalog: assets, markets with their calendars, the FX calendar and the available pairs. The result lists every series once, for all portfolios together.
+- A request holds portfolios and one catalog: assets, markets with their calendars, the FX calendar and the available pairs. The result lists every series once, for all portfolios together. Each one is the `series` of a [`NormalizationRequest`](CONTRACTS.md#normalizing-a-provider-document) as it stands.
 - A plan holds only what its own portfolio uses, so it is the same alone and in a batch. It is all that the return engine needs besides the observations.
 - It keeps the snapshots in force on some day of the range. The first one may be older than the range. Snapshots dated after the cutoff are dropped without a check, so they cannot change an earlier run.
 - A zero quantity or amount needs no data and does not make its market count, but its asset must still be known.

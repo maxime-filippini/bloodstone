@@ -115,7 +115,7 @@ priv fn read_observations(request: contracts.ReturnsRequest) -> Observations fai
         splits.insert(plain(series.asset), rows)
     }
     for series in request.rates {
-        let name = contracts.Series.Rates { pair: series.pair.clone() }
+        let name = rates_of(series.pair)
         if rates.contains(pair_name(series.pair)) { fail contracts.RequestError.DuplicateSeries { series: name } }
         let rows: Vec<engine.canonical.Rate> = Vec.with_capacity(series.rows.len())
         for row in series.rows {

@@ -7,9 +7,12 @@ import { rolldown } from "rolldown";
 import { expect, test } from "vite-plus/test";
 import * as generated from "../src/generated.ts";
 import {
+  CanonicalRows,
   fromJson,
   Job,
   JobResult,
+  NormalizationReport,
+  NormalizationRequest,
   PlanRequest,
   PlanResult,
   ReturnsRequest,
@@ -31,6 +34,9 @@ const contracts = (args: string[], input = "") => {
 const schemas = {
   job: Job,
   job_result: JobResult,
+  normalization_request: NormalizationRequest,
+  normalization_report: NormalizationReport,
+  canonical_rows: CanonicalRows,
   plan_request: PlanRequest,
   plan_result: PlanResult,
   returns_request: ReturnsRequest,
@@ -110,6 +116,7 @@ const catalog = {
   markets: [{ market: "SOUTH", calendar }],
 };
 const pair = { base: "EUR", quote: "USD" };
+const fxSeries = { _tag: "fx", ...pair };
 const snapshots = [{ date: "2024-03-04", holdings: [security("10"), cash("500")] }];
 const planRequest = {
   version: 1,
@@ -130,11 +137,7 @@ const plan = {
   fx: calendar,
   conversions: [{ currency: "EUR", pair, inverted: false }],
 };
-const series = [
-  { _tag: "prices", asset: "ALFA" },
-  { _tag: "splits", asset: "ALFA" },
-  { _tag: "rates", pair },
-];
+const series = [{ _tag: "prices", asset: "ALFA" }, { _tag: "splits", asset: "ALFA" }, fxSeries];
 const planResult = {
   version: 1,
   outcome: {
@@ -146,17 +149,17 @@ const planResult = {
     ],
   },
 };
-const priceRow = { date: "2024-03-04", close: 100, adjusted_close: null };
+const quoteRow = { date: "2024-03-04", close: 100, adjusted_close: null };
 const returnsRequest = {
   version: 1,
   plans: [plan],
-  prices: [{ asset: "ALFA", rows: [priceRow, { ...priceRow, adjusted_close: 99.5 }] }],
+  prices: [{ asset: "ALFA", rows: [quoteRow, { ...quoteRow, adjusted_close: 99.5 }] }],
   splits: [{ asset: "ALFA", rows: [{ date: "2024-03-05", ratio: 1.5 }] }],
   rates: [{ pair, rows: [{ date: "2024-03-04", rate: 1.1 }] }],
 };
 const withClose = (close: unknown) => ({
   ...returnsRequest,
-  prices: [{ asset: "ALFA", rows: [{ ...priceRow, close }] }],
+  prices: [{ asset: "ALFA", rows: [{ ...quoteRow, close }] }],
 });
 const returnsResult = {
   version: 1,
@@ -204,6 +207,45 @@ const returnsResult = {
     ],
   },
 };
+const request = {
+  version: 1,
+  policy: 1,
+  provider: "eodhd",
+  series: fxSeries,
+  as_of: "2024-03-08",
+};
+const report = (outcome: unknown) => ({ ...request, outcome });
+const summary = {
+  rows: 4,
+  accepted: 1,
+  rejected: 2,
+  after_cutoff: 1,
+  rejected_by_reason: {
+    invalid_date: 1,
+    missing_close: 0,
+    invalid_close: 1,
+    invalid_field: 0,
+    invalid_ratio: 0,
+    duplicate_date: 0,
+    conflicting_date: 0,
+  },
+  rejections: [
+    { index: 0, reason: "invalid_date" },
+    { index: 2, reason: "invalid_close" },
+  ],
+};
+const canonical = (observations: unknown) => ({ version: 1, provider: "eodhd", observations });
+const price = {
+  date: "2024-03-04",
+  open: null,
+  high: 1.7976931348623157e308,
+  low: 5e-324,
+  close: 100.25,
+  adjusted_close: null,
+  volume: 0,
+};
+const priced = (fields: object) =>
+  canonical({ _tag: "prices", asset: "ALFA", rows: [{ ...price, ...fields }] });
 const without = (record: object, key: string) =>
   Object.fromEntries(Object.entries(record).filter(([name]) => name !== key));
 
@@ -235,6 +277,24 @@ test.each<[string, Name, unknown]>([
   ["a subnormal fraction", "job_result", value({ _tag: "value", value: 5e-324 })],
   ["a tagged error", "job_result", failed({ _tag: "missing_route", asset: "ALFA" })],
   ["a tagged error without fields", "job_result", failed({ _tag: "engine_trap" })],
+  ["a request", "normalization_request", request],
+  ["a report", "normalization_report", report({ _tag: "accepted", summary })],
+  [
+    "a report on a document that was not read",
+    "normalization_report",
+    report({ _tag: "unreadable_document", problem: { _tag: "invalid_json", offset: 12 } }),
+  ],
+  ["canonical prices", "canonical_rows", priced({})],
+  [
+    "canonical rates",
+    "canonical_rows",
+    canonical({ ...fxSeries, rows: [{ date: "2024-03-04", rate: 1.1 }] }),
+  ],
+  [
+    "canonical splits",
+    "canonical_rows",
+    canonical({ _tag: "splits", asset: "ALFA", rows: [{ date: "2024-03-05", ratio: 0.1 }] }),
+  ],
   ["a request for plans", "plan_request", planRequest],
   ["a set of plans", "plan_result", planResult],
   ["a request for returns", "returns_request", returnsRequest],
@@ -308,6 +368,24 @@ test.each<[string, Name, unknown]>([
   ["a negative window", "job", { ...job, models: [{ ...historical, window: -1 }] }],
   ["an integer past 32 bits", "job", { ...job, policy: 4294967296 }],
   ["a fraction where an integer belongs", "job", { ...job, policy: 1.5 }],
+  ["an unknown provider", "normalization_request", { ...request, provider: "other" }],
+  [
+    "a pair without a quote currency",
+    "normalization_request",
+    { ...request, series: without(fxSeries, "quote") },
+  ],
+  [
+    "an unknown reason",
+    "normalization_report",
+    report({
+      _tag: "accepted",
+      summary: { ...summary, rejections: [{ index: 0, reason: "other" }] },
+    }),
+  ],
+  ["a zero price", "canonical_rows", priced({ close: 0 })],
+  ["a zero price in a nullable field", "canonical_rows", priced({ open: 0 })],
+  ["a missing close", "canonical_rows", priced({ close: null })],
+  ["a negative volume", "canonical_rows", priced({ volume: -1 })],
   ["a price of zero", "returns_request", withClose(0)],
   ["a negative price", "returns_request", withClose(-1)],
   ["a price written as text", "returns_request", withClose("100")],

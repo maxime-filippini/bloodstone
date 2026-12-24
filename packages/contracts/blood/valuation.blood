@@ -7,9 +7,6 @@ pub type PlanVersion = u32 where self == 1
 pub type ReturnsRequestVersion = u32 where self == 1
 pub type ReturnsResultVersion = u32 where self == 1
 
-/// A price, rate or split ratio.
-pub type PositiveFinite = f64 where self > 0.0 && self <= 1.7976931348623157e308
-
 // What the planner reads.
 
 /// Portfolios to value to the same cutoff, with the one catalog revision they all use.
@@ -123,14 +120,6 @@ pub struct Conversion {
     pub inverted: bool
 }
 
-/// One history of observations.
-@derive(Wire)
-pub enum Series {
-    Prices { asset: Name }
-    Splits { asset: Name }
-    Rates { pair: Pair }
-}
-
 /// Why no portfolio of a request was planned or valued.
 @derive(Wire)
 pub enum RequestError {
@@ -193,11 +182,12 @@ pub struct ReturnsRequest {
 @derive(Wire)
 pub struct PriceSeries {
     pub asset: Name
-    pub rows: Vec<PriceRow>
+    pub rows: Vec<QuoteRow>
 }
 
+/// The part of a price row that valuation needs.
 @derive(Wire)
-pub struct PriceRow {
+pub struct QuoteRow {
     pub date: CalendarDate
     /// The raw close.
     pub close: PositiveFinite
@@ -211,23 +201,9 @@ pub struct SplitSeries {
 }
 
 @derive(Wire)
-pub struct SplitRow {
-    /// The ex-date.
-    pub date: CalendarDate
-    /// New shares per old share.
-    pub ratio: PositiveFinite
-}
-
-@derive(Wire)
 pub struct RateSeries {
     pub pair: Pair
     pub rows: Vec<RateRow>
-}
-
-@derive(Wire)
-pub struct RateRow {
-    pub date: CalendarDate
-    pub rate: PositiveFinite
 }
 
 // What the return engine answers.
@@ -335,20 +311,4 @@ pub struct Gap {
     pub dates: u32
     pub first: CalendarDate
     pub last: CalendarDate
-}
-
-impl std.Json for PositiveFinite {
-    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_f64(mut out, mut at, x) }
-    fn from_json(bytes: [u8], mut at: u64) -> PositiveFinite fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
-    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> PositiveFinite fails { std.json.Bad } {
-        let start = std.json.skip_ws(bytes, at)
-        let x: f64 = std.Json.from_json_at(bytes, mut at, depth)?
-        if !(x > 0.0 && x <= std.f64.MAX) {
-            fail std.json.Bad { at: start, field: .None, expected: "PositiveFinite", found: .Number }
-        }
-        PositiveFinite(x)
-    }
-    fn absent() -> PositiveFinite fails { std.json.Bad } {
-        fail std.json.Bad { at: 0, field: .None, expected: "PositiveFinite", found: .Missing }
-    }
 }

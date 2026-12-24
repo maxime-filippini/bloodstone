@@ -1,0 +1,18 @@
+namespace engine.abi
+
+priv const UNREADABLE_REQUEST: u32 = 3
+priv const UNKNOWN_POLICY: u32 = 4
+
+/// Reads a provider document into canonical rows. Both inputs are UTF-8 JSON, and stay unchanged.
+///
+/// `request` is a `contracts.NormalizationRequest`. The bytes returned are a
+/// `contracts.NormalizationReport` on one line and, if it accepted the document, the
+/// `contracts.CanonicalRows` on the next. A document that fails is a report too, with status 0.
+@export("normalize_document")
+pub fn normalize_document(request: [u8], document: [u8], mut result: [u32]) -> u32 {
+    let output = engine.normalize.run(request, document) catch {
+        engine.normalize.BadRequest.Unreadable { .. } => return UNREADABLE_REQUEST
+        engine.normalize.BadRequest.UnknownPolicy { .. } => return UNKNOWN_POLICY
+    }
+    provide { Runtime } { provide { std.Unsafe } { return_bytes(output, mut result) } }
+}

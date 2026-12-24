@@ -75,11 +75,15 @@ function normalize({ kind, asOf, body }: ObservationCase): ObservationCase["expe
       (volume === 0 || isPositive(volume));
     return valid ? null : "invalid_field";
   };
+  const ratio = (row: Record<string, unknown>) => {
+    const [after = NaN, before = NaN] = String(row.split).split("/").map(Number);
+    return after / before;
+  };
   const content = (row: Record<string, unknown>) =>
     kind === "fx"
       ? String(row.close)
       : kind === "splits"
-        ? String(row.split)
+        ? String(ratio(row))
         : JSON.stringify([row.open, row.high, row.low, row.close, row.adjusted_close, row.volume]);
 
   const rejected: { index: number; reason: string }[] = [];

@@ -55,7 +55,7 @@ const both = <T>(command: "plan" | "value", request: unknown): T => {
 type Planned = {
   outcome: {
     _tag: string;
-    series: unknown[];
+    series: { _tag: string }[];
     portfolios: { _tag: string; plan: Record<string, unknown> }[];
   };
 };
@@ -212,6 +212,21 @@ test("a batch gives each portfolio what it gets alone, and one refusal stops no 
       portfolios: [batch.outcome.portfolios[i]],
     });
   });
+});
+
+test("every series of a plan can be asked for as it stands", () => {
+  const { plan } = requests(cases.find(({ id }) => id === "two-security-week")!);
+  const { series } = both<Planned>("plan", plan).outcome;
+  expect(new Set(series.map(({ _tag }) => _tag))).toEqual(new Set(["prices", "splits", "fx"]));
+  for (const wanted of series) {
+    const request = { version: 1, policy: 1, provider: "eodhd", series: wanted, as_of: plan.as_of };
+    const { status, stdout } = spawnSync(bloodstone, ["normalize", JSON.stringify(request)], {
+      encoding: "utf8",
+      input: "[]",
+    });
+    expect(status).toBe(0);
+    expect(JSON.parse(stdout.split("\n")[0]!)).toMatchObject({ series: wanted });
+  }
 });
 
 test("a request that cannot be read is answered, not trapped on", () => {

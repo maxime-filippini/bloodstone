@@ -70,7 +70,7 @@ pub fn value(plan: contracts.Plan, observations: Observations) -> Valuation fail
         series.push(report(assets[i].track, .Prices { asset }, assets[i].breaks))
     }
     for i in 0..rates.len() {
-        series.push(report(rates[i].track, .Rates { pair: plan.conversions[i].pair.clone() }, []))
+        series.push(report(rates[i].track, rates_of(plan.conversions[i].pair), []))
     }
     Valuation { base_date, returns, withheld, series }
 }
@@ -294,7 +294,7 @@ priv fn read_rates(
     for i in 0..plan.conversions.len() {
         let conversion: view contracts.Conversion = plan.conversions[i]
         let .Some(rows) = observations.rates.get_view(pair_name(conversion.pair)) else {
-            fail contracts.PortfolioError.MissingSeries { series: .Rates { pair: conversion.pair.clone() } }
+            fail contracts.PortfolioError.MissingSeries { series: rates_of(conversion.pair) }
         }
         let fx = plan.markets.len()
         let anchor = std.num.max(day_of(plan.start), first_held(holdings) { p => p.rate == Option<u64>.Some(i) })

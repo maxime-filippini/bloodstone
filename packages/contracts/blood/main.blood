@@ -20,6 +20,21 @@ priv fn declarations() -> Vec<str> {
         Wire.typescript(Option<JobError>.None)
         Wire.typescript(Option<Outcome>.None)
         Wire.typescript(Option<JobResult>.None)
+        Wire.typescript(Option<Provider>.None)
+        Wire.typescript(Option<Series>.None)
+        Wire.typescript(Option<NormalizationRequest>.None)
+        Wire.typescript(Option<RejectionReason>.None)
+        Wire.typescript(Option<Rejection>.None)
+        Wire.typescript(Option<RejectionCounts>.None)
+        Wire.typescript(Option<ObservationSummary>.None)
+        Wire.typescript(Option<DocumentProblem>.None)
+        Wire.typescript(Option<NormalizationOutcome>.None)
+        Wire.typescript(Option<NormalizationReport>.None)
+        Wire.typescript(Option<PriceRow>.None)
+        Wire.typescript(Option<RateRow>.None)
+        Wire.typescript(Option<SplitRow>.None)
+        Wire.typescript(Option<Observations>.None)
+        Wire.typescript(Option<CanonicalRows>.None)
         Wire.typescript(Option<PortfolioRequest>.None)
         Wire.typescript(Option<Asset>.None)
         Wire.typescript(Option<Calendar>.None)
@@ -29,17 +44,14 @@ priv fn declarations() -> Vec<str> {
         Wire.typescript(Option<PlanRequest>.None)
         Wire.typescript(Option<Conversion>.None)
         Wire.typescript(Option<Plan>.None)
-        Wire.typescript(Option<Series>.None)
         Wire.typescript(Option<PortfolioError>.None)
         Wire.typescript(Option<PortfolioPlan>.None)
         Wire.typescript(Option<RequestError>.None)
         Wire.typescript(Option<PlanOutcome>.None)
         Wire.typescript(Option<PlanResult>.None)
-        Wire.typescript(Option<PriceRow>.None)
+        Wire.typescript(Option<QuoteRow>.None)
         Wire.typescript(Option<PriceSeries>.None)
-        Wire.typescript(Option<SplitRow>.None)
         Wire.typescript(Option<SplitSeries>.None)
-        Wire.typescript(Option<RateRow>.None)
         Wire.typescript(Option<RateSeries>.None)
         Wire.typescript(Option<ReturnsRequest>.None)
         Wire.typescript(Option<WithheldReason>.None)
@@ -66,6 +78,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     if args.len() == 2 && args[0] == "echo" {
         if args[1] == "job" { return echo<Job>()? }
         if args[1] == "job_result" { return echo<JobResult>()? }
+        if args[1] == "normalization_request" { return echo<NormalizationRequest>()? }
+        if args[1] == "normalization_report" { return echo<NormalizationReport>()? }
+        if args[1] == "canonical_rows" { return echo<CanonicalRows>()? }
         if args[1] == "plan_request" { return echo<PlanRequest>()? }
         if args[1] == "plan_result" { return echo<PlanResult>()? }
         if args[1] == "returns_request" { return echo<ReturnsRequest>()? }
