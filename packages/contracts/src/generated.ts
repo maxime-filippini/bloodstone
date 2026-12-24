@@ -184,13 +184,13 @@ export const PlannedAsset = Schema.Struct({
 export type PlannedAsset = typeof PlannedAsset.Type;
 
 /** Open Monday to Friday between two dates, except on the closures. */
-export const Calendar = Schema.Struct({
+export const PlannedCalendar = Schema.Struct({
   name: Schema.String.check(Schema.isNonEmpty()),
   start: Schema.String.check(Checks.isCalendarDate),
   end: Schema.String.check(Checks.isCalendarDate),
   closures: Schema.Array(Schema.String.check(Checks.isCalendarDate)),
-}).annotate({ identifier: "Calendar" });
-export type Calendar = typeof Calendar.Type;
+}).annotate({ identifier: "PlannedCalendar" });
+export type PlannedCalendar = typeof PlannedCalendar.Type;
 
 export const PlannedSeries = Schema.Struct({
   series: SeriesKey,
@@ -231,7 +231,7 @@ export const RunPlan = Schema.Struct({
   /** The build of the engine that must do the work. */
   engine: Schema.String.check(Schema.isNonEmpty()),
   assets: Schema.Array(PlannedAsset),
-  calendars: Schema.Array(Calendar),
+  calendars: Schema.Array(PlannedCalendar),
   /** The calendar of every currency pair, by name. */
   fx_calendar: Schema.String.check(Schema.isNonEmpty()),
   series: Schema.Array(PlannedSeries),

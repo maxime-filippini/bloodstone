@@ -28,7 +28,7 @@ priv fn declarations() -> Vec<str> {
         Wire.typescript(Option<SeriesKind>.None)
         Wire.typescript(Option<SeriesKey>.None)
         Wire.typescript(Option<PlannedAsset>.None)
-        Wire.typescript(Option<Calendar>.None)
+        Wire.typescript(Option<PlannedCalendar>.None)
         Wire.typescript(Option<PlannedSeries>.None)
         Wire.typescript(Option<PlannedPortfolio>.None)
         Wire.typescript(Option<PlannedOutput>.None)

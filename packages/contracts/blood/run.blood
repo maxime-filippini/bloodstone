@@ -103,7 +103,7 @@ pub struct RunPlan {
     /// The build of the engine that must do the work.
     pub engine: Name
     pub assets: Vec<PlannedAsset>
-    pub calendars: Vec<Calendar>
+    pub calendars: Vec<PlannedCalendar>
     /// The calendar of every currency pair, by name.
     pub fx_calendar: Name
     pub series: Vec<PlannedSeries>
@@ -122,7 +122,7 @@ pub struct PlannedAsset {
 
 /// Open Monday to Friday between two dates, except on the closures.
 @derive(Wire)
-pub struct Calendar {
+pub struct PlannedCalendar {
     pub name: Name
     pub start: CalendarDate
     pub end: CalendarDate
