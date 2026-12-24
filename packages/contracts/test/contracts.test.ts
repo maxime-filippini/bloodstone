@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import { Effect, Exit } from "effect";
 import { rolldown } from "rolldown";
 import { expect, test } from "vite-plus/test";
+import * as generated from "../src/generated.ts";
 import { fromJson, Job, JobResult, toJson } from "../src/index.ts";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -237,6 +238,24 @@ test("Blood replaces half of a surrogate pair, which UTF-8 cannot hold", () => {
 test("the committed schemas are the ones Blood generates", async () => {
   // To update them: pnpm --filter @bloodstone/contracts run generate
   expect(await readFile(here("../src/generated.ts"), "utf8")).toBe(contracts(["generate"]));
+});
+
+// Asking the compiler takes seconds, so this gets more than the default limit of five.
+test("every Wire type in the package is generated", { timeout: 60_000 }, () => {
+  // The compiler knows each implementation of a trait. It names this one `contracts.Wire_for_Job`.
+  const { status, stdout, stderr } = spawnSync(
+    here("../../../scripts/blood.sh"),
+    ["show", "--callers", "--kind", "impls", "contracts.Wire", "--json"],
+    { encoding: "utf8" },
+  );
+  expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+  const { callers } = JSON.parse(stdout) as { callers: { name: string }[] };
+  const prefix = "contracts.Wire_for_";
+  const derived = callers.flatMap(({ name }) =>
+    name.startsWith(prefix) ? [name.slice(prefix.length)] : [],
+  );
+  // One that is missing here belongs in `declarations` in blood/main.blood.
+  expect(Object.keys(generated).sort()).toEqual(derived.sort());
 });
 
 test("the package loads with nothing but the language, without Wasm or a platform", async () => {
