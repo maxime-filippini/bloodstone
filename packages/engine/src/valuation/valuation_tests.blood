@@ -485,6 +485,18 @@ test "every reason is reported once and in order, and the last one only alone" {
     assert withheld.returns[0].value is .Withheld { reasons } && reasons == [contracts.WithheldReason.MissingQuote]
 }
 
+test "positions that cancel out have a starting value of zero, whatever rounding leaves" {
+    let data = market_data()
+    // In binary, 3 × 1.1 exceeds 3.3 by 4.4e-16. Dividing by that would give a return of 7e13.
+    data.prices.insert("BETA", quotes([1.1, 1.1, 1.2]))
+    let even = portfolio("p", "USD", [snapshot("2024-03-04", [security("BETA", "3"), cash("USD", "-3.3")])])
+    assert valued(even, "2024-03-05", data).returns[0].value is .Withheld { reasons }
+        && reasons == [contracts.WithheldReason.NonpositiveStartValue]
+    // A small starting value that is real still has its return, however large: 0.000003 grows by 0.3.
+    let thin = portfolio("p", "USD", [snapshot("2024-03-04", [security("BETA", "3"), cash("USD", "-3.299997")])])
+    assert valued(thin, "2024-03-05", data).returns[0].value is .Value { value } && std.f64.abs(value / 100000.0 - 1.0) < 1e-6
+}
+
 test "the report counts closed days, carried dates and coverage" {
     let got = valued(mixed("p"), "2024-03-08", market_data())
     let alfa = got.series[0].clone()

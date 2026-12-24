@@ -23,6 +23,7 @@ The records are [contracts](../packages/contracts/blood/valuation.blood). The CL
 The return engine first plans the plan again and refuses it if anything differs. A plan edited by hand cannot reach the arithmetic.
 
 - **Numbers.** A quantity or an amount stays decimal text until `quantity_of` and `amount_of` in the planner's file turn it into the nearest `f64`, rounding once. That is within one part in 2^53. Everything after that is `f64` arithmetic, as the conventions write it.
+- **Zero starting value.** A holding and an overdraft that cancel out can leave a tiny total instead of 0, because of rounding. For n positions, a total up to (n + 8) × 2^-52 of the sum of their absolute values counts as 0, so the return is withheld as `nonpositive_start_value`.
 - **Reasons** cover both ends of the interval and all positions. A quote missing at the start and an adjusted close missing at the end give both reasons.
 - **Splits.** An ex-date on a closed day moves to the next open day for every purpose, so a snapshot dated between the two still counts old shares.
 - **Check on splits.** It compares each quote with the latest earlier one that has an adjusted close. A split cannot hide behind a missing quote or a null adjusted close.

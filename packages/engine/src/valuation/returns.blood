@@ -378,6 +378,7 @@ priv fn interval(
     let reasons: Vec<contracts.WithheldReason> = []
     let max_age = policy.max_quote_age_days
     let start = 0.0
+    let gross = 0.0
     let gains = 0.0
     // Every position is read even after a reason is found, so that all of them are reported.
     for p in holdings.positions {
@@ -407,15 +408,21 @@ priv fn interval(
         }
         let worth = units * price * rate
         start += worth
+        gross += std.f64.abs(worth)
         gains += worth * (performance - 1.0)
     }
     if !reasons.is_empty() { return .Err(in_reporting_order(reasons)) }
-    if !std.f64.is_finite(start) { fail contracts.PortfolioError.ValueTooLarge { date: date_of(to) } }
-    if start <= 0.0 { return .Err([contracts.WithheldReason.NonpositiveStartValue]) }
+    if !std.f64.is_finite(gross) { fail contracts.PortfolioError.ValueTooLarge { date: date_of(to) } }
+    if start <= gross * rounding(holdings.positions.len()) { return .Err([contracts.WithheldReason.NonpositiveStartValue]) }
     let x = gains / start
     if !std.f64.is_finite(x) { fail contracts.PortfolioError.ValueTooLarge { date: date_of(to) } }
     .Ok(x)
 }
+
+/// The most that rounding can leave of a total whose positions cancel out, as a fraction of the sum of
+/// their absolute values. Each position is rounded a few times and each addition once, by at most
+/// 2^-53 of the value. This allows twice that.
+priv fn rounding(positions: u64) -> f64 { (positions.to_f64() + 8.0) * std.f64.EPSILON }
 
 priv const REPORTING_ORDER: [contracts.WithheldReason; 7] = [
     .MissingQuote, .StaleQuote, .MissingAdjustment, .UnexplainedAdjustment, .MissingFx, .StaleFx, .NonpositiveStartValue
