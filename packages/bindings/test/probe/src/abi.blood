@@ -1,0 +1,30 @@
+/// Exports that drive the binding into each case it handles. Only the tests build this module.
+namespace probe.abi
+
+@export("probe_reply")
+pub fn probe_reply(input: [u8], mut result: [u32]) -> u32 {
+    let bytes = probe.reply(input)
+    provide { engine.abi.Runtime } { provide { std.Unsafe } { engine.abi.return_bytes(bytes, mut result) } }
+}
+
+/// `count` times the byte 7. Memory grows during the call when `count` is large.
+@export("probe_repeat")
+pub fn probe_repeat(count: u32, mut result: [u32]) -> u32 {
+    let bytes: Vec<u8> = Vec.with_capacity(count.to_u64())
+    for _ in 0..count { bytes.push(7) }
+    provide { engine.abi.Runtime } { provide { std.Unsafe } { engine.abi.return_bytes(bytes, mut result) } }
+}
+
+/// Writes to its output, then returns `status`.
+@export("probe_refuse")
+pub fn probe_refuse(status: u32, mut written: [f64]) -> u32 {
+    if !written.is_empty() { written[0] = 1.0 }
+    status
+}
+
+/// Reads past the end of `input`, after writing to its output.
+@export("probe_trap")
+pub fn probe_trap(input: [u8], mut written: [u8]) -> u32 {
+    if !written.is_empty() { written[0] = 1 }
+    input[input.len()].to_u32()
+}

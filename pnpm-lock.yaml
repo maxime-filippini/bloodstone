@@ -219,6 +219,9 @@ catalogs:
     vite-plus:
       specifier: 1.11.1
       version: 1.11.1
+    workerd:
+      specifier: 1.20261117.1
+      version: 1.20261117.1
 
 overrides:
   vite@*: npm:@voidzero-dev/vite-plus-core@8.4.4001
@@ -283,6 +286,31 @@ importers:
       vite-plus:
         specifier: 'catalog:'
         version: 1.11.1(@types/node@24.19.5)(@vitest/ui@5.1.2)(yaml@2.9.1)
+
+  packages/bindings:
+    dependencies:
+      '@bloodstone/engine':
+        specifier: workspace:*
+        version: link:../engine
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
+    devDependencies:
+      '@alchemy.run/cloudflare-runtime':
+        specifier: 'catalog:'
+        version: 2.0.0-beta.88(@distilled.cloud/cloudflare@1.0.0-rc.23(effect@4.2.1))(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@types/node@24.19.5)(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@24.19.5)(yaml@2.9.1))(effect@4.2.1)(rolldown@1.2.16)
+      '@cloudflare/workers-types':
+        specifier: 'catalog:'
+        version: 5.20261117.1
+      rolldown:
+        specifier: 'catalog:'
+        version: 1.2.16
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.11.1(@types/node@24.19.5)(@vitest/ui@5.1.2)(yaml@2.9.1)
+      workerd:
+        specifier: 'catalog:'
+        version: 1.20261117.1
 
   packages/contracts:
     dependencies:

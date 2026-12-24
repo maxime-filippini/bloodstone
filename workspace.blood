@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.19"
-    members: ["packages/contracts", "packages/engine", "apps/cli"]
+    members: ["packages/contracts", "packages/engine", "apps/cli", "packages/bindings/test/probe"]
 }
