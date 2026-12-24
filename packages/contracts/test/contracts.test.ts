@@ -6,7 +6,16 @@ import { Effect, Exit } from "effect";
 import { rolldown } from "rolldown";
 import { expect, test } from "vite-plus/test";
 import * as generated from "../src/generated.ts";
-import { fromJson, Job, JobResult, toJson } from "../src/index.ts";
+import {
+  fromJson,
+  Job,
+  JobResult,
+  PlanRequest,
+  PlanResult,
+  ReturnsRequest,
+  ReturnsResult,
+  toJson,
+} from "../src/index.ts";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
@@ -19,7 +28,14 @@ const contracts = (args: string[], input = "") => {
   return stdout;
 };
 
-const schemas = { job: Job, job_result: JobResult };
+const schemas = {
+  job: Job,
+  job_result: JobResult,
+  plan_request: PlanRequest,
+  plan_result: PlanResult,
+  returns_request: ReturnsRequest,
+  returns_result: ReturnsResult,
+};
 type Name = keyof typeof schemas;
 
 /** Each side reads one line of JSON and writes it again. `undefined` means that it refused. */
@@ -87,6 +103,107 @@ const value = (quantile: unknown) => ({
     forecasts: [{ model: historical, forecasts: [{ ...forecasts[0], quantile }] }],
   },
 });
+
+const calendar = { first: "2024-01-01", last: "2024-12-31", closures: ["2024-03-07"] };
+const catalog = {
+  assets: [{ asset: "ALFA", market: "SOUTH", currency: "EUR" }],
+  markets: [{ market: "SOUTH", calendar }],
+};
+const pair = { base: "EUR", quote: "USD" };
+const snapshots = [{ date: "2024-03-04", holdings: [security("10"), cash("500")] }];
+const planRequest = {
+  version: 1,
+  policy: 1,
+  as_of: "2024-03-11",
+  portfolios: [{ portfolio: "week", base_currency: "USD", start: null, snapshots }],
+  catalog: { ...catalog, fx: calendar, pairs: [pair] },
+};
+const plan = {
+  version: 1,
+  portfolio: "week",
+  policy: 1,
+  base_currency: "USD",
+  start: "2024-03-04",
+  as_of: "2024-03-11",
+  snapshots,
+  ...catalog,
+  fx: calendar,
+  conversions: [{ currency: "EUR", pair, inverted: false }],
+};
+const series = [
+  { _tag: "prices", asset: "ALFA" },
+  { _tag: "splits", asset: "ALFA" },
+  { _tag: "rates", pair },
+];
+const planResult = {
+  version: 1,
+  outcome: {
+    _tag: "planned",
+    series,
+    portfolios: [
+      { _tag: "planned", plan: { ...plan, fx: null } },
+      { _tag: "refused", portfolio: "empty", error: { _tag: "no_snapshot" } },
+    ],
+  },
+};
+const priceRow = { date: "2024-03-04", close: 100, adjusted_close: null };
+const returnsRequest = {
+  version: 1,
+  plans: [plan],
+  prices: [{ asset: "ALFA", rows: [priceRow, { ...priceRow, adjusted_close: 99.5 }] }],
+  splits: [{ asset: "ALFA", rows: [{ date: "2024-03-05", ratio: 1.5 }] }],
+  rates: [{ pair, rows: [{ date: "2024-03-04", rate: 1.1 }] }],
+};
+const withClose = (close: unknown) => ({
+  ...returnsRequest,
+  prices: [{ asset: "ALFA", rows: [{ ...priceRow, close }] }],
+});
+const returnsResult = {
+  version: 1,
+  outcome: {
+    _tag: "valued",
+    portfolios: [
+      {
+        _tag: "valued",
+        valuation: {
+          portfolio: "week",
+          policy: 1,
+          base_currency: "USD",
+          as_of: "2024-03-11",
+          base_date: "2024-03-04",
+          returns: [
+            { date: "2024-03-05", value: { _tag: "value", value: -0.01 } },
+            { date: "2024-03-06", value: { _tag: "withheld", reasons: ["stale_quote"] } },
+          ],
+          coverage: {
+            first: "2024-03-05",
+            last: "2024-03-05",
+            valid: 1,
+            withheld: 1,
+            reasons: [{ reason: "stale_quote", returns: 1 }],
+          },
+          series: [
+            {
+              series: series[0],
+              rows: 0,
+              first: null,
+              last: null,
+              on_closed_days: 1,
+              carried: 2,
+              unexplained: ["2024-03-06"],
+              gaps: [{ reason: "stale_quote", dates: 1, first: "2024-03-06", last: "2024-03-06" }],
+            },
+          ],
+        },
+      },
+      {
+        _tag: "refused",
+        portfolio: "late",
+        error: { _tag: "missing_series", series: series[2] },
+      },
+    ],
+  },
+};
 const without = (record: object, key: string) =>
   Object.fromEntries(Object.entries(record).filter(([name]) => name !== key));
 
@@ -118,6 +235,11 @@ test.each<[string, Name, unknown]>([
   ["a subnormal fraction", "job_result", value({ _tag: "value", value: 5e-324 })],
   ["a tagged error", "job_result", failed({ _tag: "missing_route", asset: "ALFA" })],
   ["a tagged error without fields", "job_result", failed({ _tag: "engine_trap" })],
+  ["a request for plans", "plan_request", planRequest],
+  ["a set of plans", "plan_result", planResult],
+  ["a request for returns", "returns_request", returnsRequest],
+  ["the largest price", "returns_request", withClose(1.7976931348623157e308)],
+  ["a set of returns", "returns_result", returnsResult],
 ])("%s survives both directions", (_, name, contract) => {
   const fromBlood = throughBlood(name, JSON.stringify(contract));
   expect(fromBlood).toBeDefined();
@@ -186,6 +308,10 @@ test.each<[string, Name, unknown]>([
   ["a negative window", "job", { ...job, models: [{ ...historical, window: -1 }] }],
   ["an integer past 32 bits", "job", { ...job, policy: 4294967296 }],
   ["a fraction where an integer belongs", "job", { ...job, policy: 1.5 }],
+  ["a price of zero", "returns_request", withClose(0)],
+  ["a negative price", "returns_request", withClose(-1)],
+  ["a price written as text", "returns_request", withClose("100")],
+  ["a price that is missing", "returns_request", withClose(undefined)],
 ])("%s is refused by both sides", (_, name, contract) => {
   const text = JSON.stringify(contract);
   expect(throughBlood(name, text)).toBeUndefined();
