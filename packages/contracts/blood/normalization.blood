@@ -1,0 +1,148 @@
+/// Provider documents turned into canonical rows. docs/CONVENTIONS.md holds the rules, and
+/// `engine.normalize` applies them.
+namespace contracts
+
+pub type NormalizationRequestVersion = u32 where self == 1
+pub type NormalizationReportVersion = u32 where self == 1
+pub type CanonicalRowsVersion = u32 where self == 1
+
+/// How to read one provider document. The document itself travels beside it, as bytes.
+@derive(Wire)
+pub struct NormalizationRequest {
+    pub version: NormalizationRequestVersion
+    /// The version of the financial conventions to apply.
+    pub policy: Positive
+    pub provider: Provider
+    pub series: Series
+    /// The last complete UTC day whose data may be used.
+    pub as_of: CalendarDate
+}
+
+/// Whose format the document has.
+@derive(Wire, Copy)
+pub enum Provider { Eodhd }
+
+/// What was asked of the provider. The document does not say it.
+@derive(Wire)
+pub enum Series {
+    Prices { asset: Name }
+    /// One unit of `base` buys the rate in `quote`.
+    Fx { base: Currency, quote: Currency }
+    Splits { asset: Name }
+}
+
+/// What became of one provider document.
+@derive(Wire)
+pub struct NormalizationReport {
+    pub version: NormalizationReportVersion
+    pub policy: Positive
+    pub provider: Provider
+    pub series: Series
+    pub as_of: CalendarDate
+    pub outcome: NormalizationOutcome
+}
+
+@derive(Wire)
+pub enum NormalizationOutcome {
+    /// Canonical rows exist. A list of splits may be empty.
+    Accepted { summary: ObservationSummary }
+    /// The document was read, but no price or rate in it was accepted. The series fails.
+    NoUsableObservations { summary: ObservationSummary }
+    /// The document could not be read, so none of its rows were judged. The series fails.
+    UnreadableDocument { problem: DocumentProblem }
+}
+
+/// `rows` is the sum of `accepted`, `rejected` and `after_cutoff`.
+@derive(Wire)
+pub struct ObservationSummary {
+    pub rows: u32
+    pub accepted: u32
+    pub rejected: u32
+    /// Rows dated after `as_of`, which are set aside without any other check.
+    pub after_cutoff: u32
+    pub rejected_by_reason: RejectionCounts
+    /// The first 100 rejected rows, in source order.
+    pub rejections: Vec<Rejection>
+}
+
+@derive(Wire, Copy)
+pub struct RejectionCounts {
+    pub invalid_date: u32
+    pub missing_close: u32
+    pub invalid_close: u32
+    pub invalid_field: u32
+    pub invalid_ratio: u32
+    pub duplicate_date: u32
+    pub conflicting_date: u32
+}
+
+@derive(Wire, Copy)
+pub struct Rejection {
+    /// The position in the provider's array, from 0.
+    pub index: u32
+    pub reason: RejectionReason
+}
+
+/// In the order they are checked. A row gets the first one that applies.
+@derive(Wire, Copy)
+pub enum RejectionReason {
+    InvalidDate
+    MissingClose
+    InvalidClose
+    InvalidField
+    InvalidRatio
+    DuplicateDate
+    ConflictingDate
+}
+
+@derive(Wire, Copy)
+pub enum DocumentProblem {
+    TooManyBytes { limit: u32 }
+    TooManyRows { limit: u32 }
+    /// Not one complete JSON value in UTF-8. `offset` is the byte where reading stopped.
+    InvalidJson { offset: u32 }
+    /// JSON, but not a list of rows. Providers answer some errors with an object.
+    NotAnArray
+}
+
+/// The accepted observations of one series, one per date, in date order.
+@derive(Wire)
+pub struct CanonicalRows {
+    pub version: CanonicalRowsVersion
+    pub provider: Provider
+    pub observations: Observations
+}
+
+@derive(Wire)
+pub enum Observations {
+    Prices { asset: Name, rows: Vec<PriceRow> }
+    /// One unit of `base` buys `rate` units of `quote`.
+    Fx { base: Currency, quote: Currency, rows: Vec<RateRow> }
+    Splits { asset: Name, rows: Vec<SplitRow> }
+}
+
+/// A daily bar with the raw close. Null means that the provider gave no value.
+@derive(Wire)
+pub struct PriceRow {
+    pub date: CalendarDate
+    pub open: Option<PositiveFinite>
+    pub high: Option<PositiveFinite>
+    pub low: Option<PositiveFinite>
+    pub close: PositiveFinite
+    pub adjusted_close: Option<PositiveFinite>
+    pub volume: Option<NonnegativeFinite>
+}
+
+@derive(Wire)
+pub struct RateRow {
+    pub date: CalendarDate
+    pub rate: PositiveFinite
+}
+
+@derive(Wire)
+pub struct SplitRow {
+    /// The ex-date.
+    pub date: CalendarDate
+    /// New shares per old share.
+    pub ratio: PositiveFinite
+}

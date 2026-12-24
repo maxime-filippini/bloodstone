@@ -6,7 +6,15 @@ import { Effect, Exit } from "effect";
 import { rolldown } from "rolldown";
 import { expect, test } from "vite-plus/test";
 import * as generated from "../src/generated.ts";
-import { fromJson, Job, JobResult, toJson } from "../src/index.ts";
+import {
+  CanonicalRows,
+  fromJson,
+  Job,
+  JobResult,
+  NormalizationReport,
+  NormalizationRequest,
+  toJson,
+} from "../src/index.ts";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
@@ -19,7 +27,13 @@ const contracts = (args: string[], input = "") => {
   return stdout;
 };
 
-const schemas = { job: Job, job_result: JobResult };
+const schemas = {
+  job: Job,
+  job_result: JobResult,
+  normalization_request: NormalizationRequest,
+  normalization_report: NormalizationReport,
+  canonical_rows: CanonicalRows,
+};
 type Name = keyof typeof schemas;
 
 /** Each side reads one line of JSON and writes it again. `undefined` means that it refused. */
@@ -87,6 +101,46 @@ const value = (quantile: unknown) => ({
     forecasts: [{ model: historical, forecasts: [{ ...forecasts[0], quantile }] }],
   },
 });
+const pair = { _tag: "fx", base: "EUR", quote: "USD" };
+const request = {
+  version: 1,
+  policy: 1,
+  provider: "eodhd",
+  series: pair,
+  as_of: "2024-03-08",
+};
+const report = (outcome: unknown) => ({ ...request, outcome });
+const summary = {
+  rows: 4,
+  accepted: 1,
+  rejected: 2,
+  after_cutoff: 1,
+  rejected_by_reason: {
+    invalid_date: 1,
+    missing_close: 0,
+    invalid_close: 1,
+    invalid_field: 0,
+    invalid_ratio: 0,
+    duplicate_date: 0,
+    conflicting_date: 0,
+  },
+  rejections: [
+    { index: 0, reason: "invalid_date" },
+    { index: 2, reason: "invalid_close" },
+  ],
+};
+const canonical = (observations: unknown) => ({ version: 1, provider: "eodhd", observations });
+const price = {
+  date: "2024-03-04",
+  open: null,
+  high: 1.7976931348623157e308,
+  low: 5e-324,
+  close: 100.25,
+  adjusted_close: null,
+  volume: 0,
+};
+const priced = (fields: object) =>
+  canonical({ _tag: "prices", asset: "ALFA", rows: [{ ...price, ...fields }] });
 const without = (record: object, key: string) =>
   Object.fromEntries(Object.entries(record).filter(([name]) => name !== key));
 
@@ -118,6 +172,24 @@ test.each<[string, Name, unknown]>([
   ["a subnormal fraction", "job_result", value({ _tag: "value", value: 5e-324 })],
   ["a tagged error", "job_result", failed({ _tag: "missing_route", asset: "ALFA" })],
   ["a tagged error without fields", "job_result", failed({ _tag: "engine_trap" })],
+  ["a request", "normalization_request", request],
+  ["a report", "normalization_report", report({ _tag: "accepted", summary })],
+  [
+    "a report on a document that was not read",
+    "normalization_report",
+    report({ _tag: "unreadable_document", problem: { _tag: "invalid_json", offset: 12 } }),
+  ],
+  ["canonical prices", "canonical_rows", priced({})],
+  [
+    "canonical rates",
+    "canonical_rows",
+    canonical({ ...pair, rows: [{ date: "2024-03-04", rate: 1.1 }] }),
+  ],
+  [
+    "canonical splits",
+    "canonical_rows",
+    canonical({ _tag: "splits", asset: "ALFA", rows: [{ date: "2024-03-05", ratio: 0.1 }] }),
+  ],
 ])("%s survives both directions", (_, name, contract) => {
   const fromBlood = throughBlood(name, JSON.stringify(contract));
   expect(fromBlood).toBeDefined();
@@ -186,6 +258,24 @@ test.each<[string, Name, unknown]>([
   ["a negative window", "job", { ...job, models: [{ ...historical, window: -1 }] }],
   ["an integer past 32 bits", "job", { ...job, policy: 4294967296 }],
   ["a fraction where an integer belongs", "job", { ...job, policy: 1.5 }],
+  ["an unknown provider", "normalization_request", { ...request, provider: "other" }],
+  [
+    "a pair without a quote currency",
+    "normalization_request",
+    { ...request, series: without(pair, "quote") },
+  ],
+  [
+    "an unknown reason",
+    "normalization_report",
+    report({
+      _tag: "accepted",
+      summary: { ...summary, rejections: [{ index: 0, reason: "other" }] },
+    }),
+  ],
+  ["a zero price", "canonical_rows", priced({ close: 0 })],
+  ["a zero price in a nullable field", "canonical_rows", priced({ open: 0 })],
+  ["a missing close", "canonical_rows", priced({ close: null })],
+  ["a negative volume", "canonical_rows", priced({ volume: -1 })],
 ])("%s is refused by both sides", (_, name, contract) => {
   const text = JSON.stringify(contract);
   expect(throughBlood(name, text)).toBeUndefined();
