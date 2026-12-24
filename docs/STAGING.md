@@ -9,7 +9,7 @@ The Worker does not run the Blood engine yet. It serves a health check and a **p
 | Resource | Purpose |
 | --- | --- |
 | `Service` | The Worker. It has a `workers.dev` address and no preview URLs or cron. |
-| `Database` | D1, empty until the catalog adds its migrations. |
+| `Database` | D1, with the tables in [`infra/migrations`](../infra/migrations). |
 | `Artifacts` | R2 bucket without a public address. |
 | `Probe` | The Workflow, started by hand. |
 | `Access` | Cloudflare Access application in front of every address of the Worker. |
