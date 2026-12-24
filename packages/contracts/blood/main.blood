@@ -1,7 +1,7 @@
 /// A development tool: writes the TypeScript schemas and lets the tests reach the Blood codecs.
 namespace contracts
 
-priv const USAGE: str = "usage: contracts generate | contracts echo job|job_result < LINES"
+priv const USAGE: str = "usage: contracts generate | contracts echo CONTRACT < LINES"
 
 priv const HEADER: str = "// Generated from packages/contracts/blood by `pnpm --filter @bloodstone/contracts run generate`.\n// Do not edit.\nimport { Schema } from \"effect\";\nimport * as Checks from \"./checks.ts\";\n"
 
@@ -20,6 +20,36 @@ priv fn declarations() -> Vec<str> {
         Wire.typescript(Option<JobError>.None)
         Wire.typescript(Option<Outcome>.None)
         Wire.typescript(Option<JobResult>.None)
+        Wire.typescript(Option<Trigger>.None)
+        Wire.typescript(Option<ObjectRef>.None)
+        Wire.typescript(Option<FailureKind>.None)
+        Wire.typescript(Option<Failure>.None)
+        Wire.typescript(Option<Step>.None)
+        Wire.typescript(Option<SeriesKind>.None)
+        Wire.typescript(Option<SeriesKey>.None)
+        Wire.typescript(Option<PlannedAsset>.None)
+        Wire.typescript(Option<Calendar>.None)
+        Wire.typescript(Option<PlannedSeries>.None)
+        Wire.typescript(Option<PlannedPortfolio>.None)
+        Wire.typescript(Option<PlannedOutput>.None)
+        Wire.typescript(Option<RunPlan>.None)
+        Wire.typescript(Option<InputOutcome>.None)
+        Wire.typescript(Option<SeriesInput>.None)
+        Wire.typescript(Option<InputManifest>.None)
+        Wire.typescript(Option<Artifact>.None)
+        Wire.typescript(Option<RowCounts>.None)
+        Wire.typescript(Option<AttemptOutput>.None)
+        Wire.typescript(Option<Completeness>.None)
+        Wire.typescript(Option<StepOutcome>.None)
+        Wire.typescript(Option<SeriesResult>.None)
+        Wire.typescript(Option<PortfolioResult>.None)
+        Wire.typescript(Option<RunManifest>.None)
+        Wire.typescript(Option<LatestRun>.None)
+        Wire.typescript(Option<RunCounts>.None)
+        Wire.typescript(Option<RunStatus>.None)
+        Wire.typescript(Option<RunState>.None)
+        Wire.typescript(Option<StepStatus>.None)
+        Wire.typescript(Option<StepState>.None)
     ]
 }
 
@@ -33,6 +63,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     if args.len() == 2 && args[0] == "echo" {
         if args[1] == "job" { return echo<Job>()? }
         if args[1] == "job_result" { return echo<JobResult>()? }
+        if args[1] == "run_plan" { return echo<RunPlan>()? }
+        if args[1] == "input_manifest" { return echo<InputManifest>()? }
+        if args[1] == "attempt_output" { return echo<AttemptOutput>()? }
+        if args[1] == "run_manifest" { return echo<RunManifest>()? }
+        if args[1] == "latest_run" { return echo<LatestRun>()? }
+        if args[1] == "run_state" { return echo<RunState>()? }
     }
     std.sys.Stdio.eprintln(USAGE)
     2

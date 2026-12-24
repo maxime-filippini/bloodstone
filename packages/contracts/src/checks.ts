@@ -1,4 +1,4 @@
-// The twins of the functions that rules call in `blood/scalars.blood`.
+// The twins of the functions that rules call in `blood/scalars.blood` and `blood/run.blood`.
 import { Schema } from "effect";
 
 const check = (expected: string, holds: (text: string) => boolean) =>
@@ -29,4 +29,12 @@ export const isQuantity = check(
 
 export const isDecimal = check("a decimal amount such as -1250.50", (text) =>
   /^-?(0|[1-9]\d*)(\.\d+)?$/.test(text),
+);
+
+export const isDigest = check("a SHA-256 digest in lowercase hexadecimal", (text) =>
+  /^[0-9a-f]{64}$/.test(text),
+);
+
+export const isCode = check("a short snake_case reason", (text) =>
+  /^[a-z][a-z0-9_]{0,63}$/.test(text),
 );

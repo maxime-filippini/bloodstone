@@ -1,0 +1,313 @@
+/// The records of a run that outlive it. docs/RUNS.md explains how they are written.
+namespace contracts
+
+pub type RunPlanVersion = u32 where self == 1
+pub type InputManifestVersion = u32 where self == 1
+pub type AttemptOutputVersion = u32 where self == 1
+pub type RunManifestVersion = u32 where self == 1
+pub type LatestRunVersion = u32 where self == 1
+pub type RunStateVersion = u32 where self == 1
+
+/// A SHA-256 digest in lowercase hexadecimal.
+pub type Digest = str where is_digest(self)
+
+/// A short reason such as `missing_symbol`. It has no room for a URL, a message or a secret.
+pub type Code = str where is_code(self)
+
+pub fn is_digest(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64 {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+pub fn is_code(s: str) -> bool {
+    if s.len() == 0 || s.len() > 64 || s.byte(0) < 'a' || s.byte(0) > 'z' { return false }
+    for i in 1..s.len() {
+        let c = s.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return false }
+    }
+    true
+}
+
+/// What started a run.
+@derive(Wire)
+pub enum Trigger {
+    Scheduled { at: Instant }
+    Manual
+    /// Computes again from the stored inputs of another run. It never becomes the latest run.
+    Replay { of: Name }
+}
+
+/// One object in storage and what it must contain.
+@derive(Wire)
+pub struct ObjectRef {
+    pub key: Name
+    pub digest: Digest
+    pub bytes: u32
+}
+
+@derive(Wire)
+pub struct Failure {
+    pub kind: FailureKind
+    pub reason: Code
+}
+
+@derive(Wire, Copy)
+pub enum FailureKind {
+    /// The input is missing or unusable. Trying again gives the same answer.
+    Data
+    /// The service or a provider did not work.
+    System
+}
+
+@derive(Wire, Copy)
+pub enum Step {
+    /// Fetches one series and keeps the provider's bytes.
+    Acquire
+    /// Turns one provider document into canonical rows.
+    Canonicalize
+    /// Computes the results of one portfolio.
+    Compute
+}
+
+@derive(Wire, Copy)
+pub enum SeriesKind { Prices, Fx, Splits }
+
+/// One series of one provider. The subject is an asset or a currency pair.
+@derive(Wire)
+pub struct SeriesKey {
+    pub provider: Name
+    pub kind: SeriesKind
+    pub subject: Name
+}
+
+/// Everything a run depends on, fixed before it fetches anything.
+@derive(Wire)
+pub struct RunPlan {
+    pub version: RunPlanVersion
+    pub run: Name
+    /// The order in which runs were requested. It breaks a tie between equal cutoffs.
+    pub sequence: Positive
+    pub trigger: Trigger
+    pub planned_at: Instant
+    /// The first date whose results are wanted.
+    pub start: CalendarDate
+    /// The last complete UTC day whose data may be used.
+    pub as_of: CalendarDate
+    pub catalog_revision: Name
+    /// The version of the financial conventions to apply.
+    pub policy: Positive
+    /// The build of the engine that must do the work.
+    pub engine: Name
+    pub assets: Vec<PlannedAsset>
+    pub calendars: Vec<Calendar>
+    /// The calendar of every currency pair, by name.
+    pub fx_calendar: Name
+    pub series: Vec<PlannedSeries>
+    pub portfolios: Vec<PlannedPortfolio>
+    /// What each `Canonicalize` and `Compute` step has to write.
+    pub outputs: Vec<PlannedOutput>
+}
+
+@derive(Wire)
+pub struct PlannedAsset {
+    pub asset: Name
+    pub currency: Currency
+    /// The name of the calendar of its market.
+    pub calendar: Name
+}
+
+/// Open Monday to Friday between two dates, except on the closures.
+@derive(Wire)
+pub struct Calendar {
+    pub name: Name
+    pub start: CalendarDate
+    pub end: CalendarDate
+    pub closures: Vec<CalendarDate>
+}
+
+@derive(Wire)
+pub struct PlannedSeries {
+    pub series: SeriesKey
+    /// What the provider calls the subject.
+    pub symbol: Name
+}
+
+@derive(Wire)
+pub struct PlannedPortfolio {
+    pub job: Job
+    /// The series it cannot do without.
+    pub series: Vec<SeriesKey>
+}
+
+@derive(Wire)
+pub struct PlannedOutput {
+    pub step: Step
+    /// The file name, such as `forecasts.json`.
+    pub name: Name
+}
+
+/// What the run read. A replay names the documents of the run it repeats.
+@derive(Wire)
+pub struct InputManifest {
+    pub version: InputManifestVersion
+    pub run: Name
+    pub as_of: CalendarDate
+    pub inputs: Vec<SeriesInput>
+}
+
+@derive(Wire)
+pub struct SeriesInput {
+    pub series: SeriesKey
+    pub outcome: InputOutcome
+}
+
+@derive(Wire)
+pub enum InputOutcome {
+    Stored { document: ObjectRef, media_type: Name, received_at: Instant }
+    Failed { failure: Failure }
+}
+
+/// One file that an attempt wrote.
+@derive(Wire)
+pub struct Artifact {
+    pub name: Name
+    pub object: ObjectRef
+    pub media_type: Name
+    /// When its bytes were complete. For a provider document, when it was received.
+    pub created_at: Instant
+    pub rows: u32
+    /// The dates of the first and last rows. Null without dated rows.
+    pub first: Option<CalendarDate>
+    pub last: Option<CalendarDate>
+}
+
+/// `rows` is the sum of the other three.
+@derive(Wire, Copy)
+pub struct RowCounts {
+    pub rows: u32
+    pub accepted: u32
+    pub rejected: u32
+    pub after_cutoff: u32
+}
+
+/// Everything the attempt that won its step wrote.
+@derive(Wire)
+pub struct AttemptOutput {
+    pub version: AttemptOutputVersion
+    pub attempt: Name
+    pub artifacts: Vec<Artifact>
+    /// What became of the rows of a provider document. Null for the other steps.
+    pub counts: Option<RowCounts>
+}
+
+/// What a run published. It is written last, so its existence means that everything in it exists.
+@derive(Wire)
+pub struct RunManifest {
+    pub version: RunManifestVersion
+    pub run: Name
+    pub sequence: Positive
+    pub trigger: Trigger
+    pub start: CalendarDate
+    pub as_of: CalendarDate
+    pub policy: Positive
+    pub engine: Name
+    pub catalog_revision: Name
+    pub planned_at: Instant
+    pub finished_at: Instant
+    pub completeness: Completeness
+    pub plan: ObjectRef
+    pub inputs: ObjectRef
+    pub series: Vec<SeriesResult>
+    pub portfolios: Vec<PortfolioResult>
+}
+
+@derive(Wire, Copy)
+pub enum Completeness {
+    /// Every portfolio has a result.
+    Complete
+    /// At least one portfolio has a result, and at least one has none.
+    Partial
+}
+
+@derive(Wire)
+pub struct SeriesResult {
+    pub series: SeriesKey
+    pub outcome: StepOutcome
+}
+
+@derive(Wire)
+pub struct PortfolioResult {
+    pub portfolio: Name
+    pub outcome: StepOutcome
+}
+
+@derive(Wire)
+pub enum StepOutcome {
+    Accepted { output: AttemptOutput }
+    Failed { step: Step, failure: Failure }
+}
+
+/// The complete run that readers get by default.
+@derive(Wire)
+pub struct LatestRun {
+    pub version: LatestRunVersion
+    pub run: Name
+    pub sequence: Positive
+    pub as_of: CalendarDate
+    pub manifest: ObjectRef
+    pub promoted_at: Instant
+}
+
+/// Where a run stands.
+@derive(Wire)
+pub struct RunState {
+    pub version: RunStateVersion
+    pub run: Name
+    pub sequence: Positive
+    pub trigger: Trigger
+    pub created_at: Instant
+    /// Null until the plan is fixed.
+    pub as_of: Option<CalendarDate>
+    pub status: RunStatus
+}
+
+@derive(Wire)
+pub enum RunStatus {
+    Queued
+    Running { started_at: Instant }
+    Complete { finished_at: Instant, counts: RunCounts, manifest: ObjectRef }
+    Partial { finished_at: Instant, counts: RunCounts, manifest: ObjectRef }
+    /// Nothing was published.
+    Failed { finished_at: Instant, failure: Failure }
+}
+
+@derive(Wire, Copy)
+pub struct RunCounts {
+    pub portfolios: u32
+    pub failed_portfolios: u32
+    pub series: u32
+    pub failed_series: u32
+    pub rejected_rows: u32
+}
+
+/// Where one step of a run stands.
+@derive(Wire)
+pub struct StepState {
+    pub step: Step
+    /// The portfolio, or the series as `provider/kind/subject`.
+    pub subject: Name
+    pub attempts: u32
+    pub started_at: Instant
+    pub status: StepStatus
+}
+
+@derive(Wire)
+pub enum StepStatus {
+    Running
+    Accepted { finished_at: Instant, attempt: Name }
+    Failed { finished_at: Instant, failure: Failure }
+}
