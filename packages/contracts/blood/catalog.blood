@@ -1,0 +1,199 @@
+/// What an administrator registers and reads back. docs/CATALOG.md holds the rules that span
+/// several records.
+namespace contracts
+
+/// Names a record in URLs and storage keys: 1 to 64 letters, digits, `.`, `_` or `-`, the first
+/// one a letter or a digit.
+pub type CatalogId = str where is_catalog_id(self)
+
+/// A label or a provider's symbol: any text without control characters, except the empty one.
+pub type CatalogText = str where is_catalog_text(self)
+
+/// A source of market data.
+@derive(Wire)
+pub struct CatalogProvider {
+    pub id: CatalogId
+    pub name: CatalogText
+}
+
+@derive(Wire, Copy)
+pub enum CatalogMarketKind {
+    /// Where securities trade.
+    Exchange
+    /// The one calendar that every FX pair shares.
+    Fx
+}
+
+/// A calendar: open Monday to Friday except on `closures`, from `covered_from` to `covered_to`.
+/// Nothing is known about other dates.
+@derive(Wire)
+pub struct CatalogMarket {
+    pub id: CatalogId
+    pub name: CatalogText
+    pub kind: CatalogMarketKind
+    pub covered_from: CalendarDate
+    pub covered_to: CalendarDate
+    pub closures: Vec<CalendarDate>
+}
+
+@derive(Wire, Copy)
+pub enum CatalogDataset { Fx, Prices, Splits }
+
+/// The provider of a dataset, for every subject or for one asset.
+@derive(Wire)
+pub struct CatalogRoute {
+    pub dataset: CatalogDataset
+    pub provider: CatalogId
+}
+
+/// What one provider calls an asset.
+@derive(Wire)
+pub struct CatalogSymbol {
+    pub provider: CatalogId
+    pub symbol: CatalogText
+}
+
+@derive(Wire)
+pub struct CatalogAsset {
+    pub id: CatalogId
+    pub name: CatalogText
+    pub market: CatalogId
+    pub currency: Currency
+    pub symbols: Vec<CatalogSymbol>
+    /// Overrides of the default routes.
+    pub routes: Vec<CatalogRoute>
+}
+
+/// Assets to register together, all or none.
+@derive(Wire)
+pub struct CatalogAssetBatch { pub assets: Vec<CatalogAsset> }
+
+@derive(Wire, Copy)
+pub enum CatalogPortfolioStatus { Active, Closed }
+
+@derive(Wire)
+pub struct CatalogPortfolio {
+    pub id: CatalogId
+    pub name: CatalogText
+    pub base_currency: Currency
+    pub status: CatalogPortfolioStatus
+    pub snapshots: Vec<Snapshot>
+}
+
+/// The answer to a registration. `changed` is false when the catalog already held all of it.
+@derive(Wire, Copy)
+pub struct CatalogChange {
+    pub revision: u32
+    pub changed: bool
+}
+
+@derive(Wire)
+pub struct CatalogProviderList {
+    pub revision: u32
+    pub providers: Vec<CatalogProvider>
+}
+
+@derive(Wire)
+pub struct CatalogMarketList {
+    pub revision: u32
+    pub markets: Vec<CatalogMarket>
+}
+
+/// The default routes.
+@derive(Wire)
+pub struct CatalogRouteList {
+    pub revision: u32
+    pub routes: Vec<CatalogRoute>
+}
+
+@derive(Wire)
+pub struct CatalogAssetList {
+    pub revision: u32
+    pub assets: Vec<CatalogAsset>
+}
+
+@derive(Wire)
+pub struct CatalogPortfolioSummary {
+    pub id: CatalogId
+    pub name: CatalogText
+    pub base_currency: Currency
+    pub status: CatalogPortfolioStatus
+    pub snapshot_count: u32
+    pub first_snapshot: Option<CalendarDate>
+    pub last_snapshot: Option<CalendarDate>
+}
+
+@derive(Wire)
+pub struct CatalogPortfolioList {
+    pub revision: u32
+    pub portfolios: Vec<CatalogPortfolioSummary>
+}
+
+/// One portfolio with every snapshot.
+@derive(Wire)
+pub struct CatalogPortfolioHistory {
+    pub revision: u32
+    pub portfolio: CatalogPortfolio
+}
+
+/// A field that a later registration cannot change, because it would change the meaning of the
+/// holdings and closures already recorded.
+@derive(Wire, Copy)
+pub enum CatalogFixedField { MarketKind, AssetMarket, AssetCurrency, PortfolioBaseCurrency }
+
+/// How a registration contradicts the catalog. The catalog stays as it was.
+@derive(Wire)
+pub enum CatalogConflict {
+    /// The provider's symbol belongs to `asset`.
+    SymbolTaken { provider: CatalogId, symbol: CatalogText, asset: CatalogId }
+    FieldFixed { id: CatalogId, field: CatalogFixedField }
+    /// The portfolio has other holdings on this date.
+    SnapshotExists { portfolio: CatalogId, date: CalendarDate }
+    /// `market` is already the FX calendar.
+    FxCalendarExists { market: CatalogId }
+}
+
+/// Why a registration makes no sense, whatever else the catalog holds.
+@derive(Wire)
+pub enum CatalogInvalid {
+    UnknownProvider { provider: CatalogId }
+    /// No exchange has this ID.
+    UnknownMarket { market: CatalogId }
+    UnknownAsset { asset: Name }
+    DuplicateAsset { asset: CatalogId }
+    /// An asset has one symbol per provider.
+    DuplicateSymbol { asset: CatalogId, provider: CatalogId }
+    /// An asset has one route per dataset.
+    DuplicateRoute { asset: CatalogId, dataset: CatalogDataset }
+    /// FX rates do not belong to an asset, so an asset cannot route them.
+    RouteNotForAssets { asset: CatalogId, dataset: CatalogDataset }
+    /// The asset is routed to a provider that has no symbol for it.
+    RouteWithoutSymbol { asset: CatalogId, provider: CatalogId }
+    DuplicateClosure { date: CalendarDate }
+    ClosureNotCovered { date: CalendarDate }
+    /// `covered_to` is before `covered_from`.
+    CoverageReversed
+    DuplicateSnapshot { date: CalendarDate }
+    /// The snapshot holds the asset more than once.
+    DuplicateHolding { date: CalendarDate, asset: Name }
+    /// The snapshot holds cash in the currency more than once.
+    DuplicateCash { date: CalendarDate, currency: Currency }
+}
+
+@derive(Wire)
+pub enum CatalogNotFound { PortfolioNotFound { portfolio: CatalogId } }
+
+pub fn is_catalog_id(s: str) -> bool {
+    if s.len() < 1 || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let alphanumeric = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !alphanumeric && (i == 0 || (c != '.' && c != '_' && c != '-')) { return false }
+    }
+    true
+}
+
+pub fn is_catalog_text(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < 32 || s.byte(i) == 127 { return false } }
+    s != ""
+}
