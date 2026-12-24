@@ -1,0 +1,139 @@
+/// The planner and the return engine over the JSON of `contracts`, as the CLI and Wasm run them.
+namespace engine.valuation
+
+/// Reads a `contracts.PlanRequest` and writes a `contracts.PlanResult`.
+pub fn plan_json(input: [u8]) -> str {
+    let request = std.json.decode_bytes<contracts.PlanRequest>(input) catch {
+        bad => return std.json.encode(contracts.PlanResult {
+            version: 1
+            outcome: .Refused { error: .Unreadable { detail: bad.format() } }
+        })
+    }
+    std.json.encode(plan(request))
+}
+
+/// Reads a `contracts.ReturnsRequest` and writes a `contracts.ReturnsResult`.
+pub fn value_json(input: [u8]) -> str {
+    let request = std.json.decode_bytes<contracts.ReturnsRequest>(input) catch {
+        bad => return std.json.encode(contracts.ReturnsResult {
+            version: 1
+            outcome: .Refused { error: .Unreadable { detail: bad.format() } }
+        })
+    }
+    std.json.encode(value_all(request))
+}
+
+/// Values every plan of a request, each one as if it were alone.
+pub fn value_all(request: contracts.ReturnsRequest) -> contracts.ReturnsResult {
+    let outcome = try {
+        let observations = read_observations(request)?
+        let names: Set<str> = Set.new()
+        let portfolios: Vec<contracts.PortfolioReturns> = []
+        for plan in request.plans {
+            if !names.insert(plain(plan.portfolio)) {
+                fail contracts.RequestError.DuplicatePortfolio { portfolio: plan.portfolio.clone() }
+            }
+            portfolios.push(try {
+                contracts.PortfolioReturns.Valued { valuation: describe(plan, value(plan, observations)?) }
+            } catch {
+                error => contracts.PortfolioReturns.Refused { portfolio: plan.portfolio.clone(), error }
+            })
+        }
+        contracts.ReturnsOutcome.Valued { portfolios }
+    } catch { error => contracts.ReturnsOutcome.Refused { error } }
+    contracts.ReturnsResult { version: 1, outcome }
+}
+
+/// A valuation as the contract that reports it.
+pub fn describe(plan: contracts.Plan, valuation: Valuation) -> contracts.Valuation {
+    let returns: Vec<contracts.PortfolioReturn> = Vec.with_capacity(valuation.returns.len())
+    let coverage = contracts.Coverage { first: .None, last: .None, valid: 0, withheld: 0, reasons: [] }
+    let counts: [u32; 7] = [0; 7]
+    for r in valuation.returns {
+        let date = to_contract(r.date)
+        match r.value {
+            .Some(x) => {
+                if coverage.valid == 0 { coverage.first = .Some(date.clone()) }
+                coverage.last = .Some(date.clone())
+                coverage.valid += 1
+                returns.push(contracts.PortfolioReturn { date, value: .Value { value: contracts.Finite(x) } })
+            }
+            .None => {
+                let reasons = valuation.withheld[coverage.withheld.to_u64()].reasons.clone()
+                for i in 0..REPORTING_ORDER.len() { if reasons.contains(REPORTING_ORDER[i]) { counts[i] += 1 } }
+                coverage.withheld += 1
+                returns.push(contracts.PortfolioReturn { date, value: .Withheld { reasons } })
+            }
+        }
+    }
+    for i in 0..counts.len() {
+        if counts[i] > 0 { coverage.reasons.push(contracts.ReasonCount { reason: REPORTING_ORDER[i], returns: counts[i] }) }
+    }
+    let base_date: Option<contracts.CalendarDate> =
+        if valuation.base_date is .Some(date) { .Some(to_contract(date)) } else { .None }
+    contracts.Valuation {
+        portfolio: plan.portfolio.clone()
+        policy: plan.policy
+        base_currency: plan.base_currency.clone()
+        as_of: plan.as_of.clone()
+        base_date
+        returns
+        coverage
+        series: valuation.series.clone()
+    }
+}
+
+priv fn to_contract(date: std.time.Date) -> contracts.CalendarDate { date_of(std.time.days_from_civil(date)) }
+
+priv fn read_observations(request: contracts.ReturnsRequest) -> Observations fails { contracts.RequestError } {
+    let prices: Map<str, Vec<engine.canonical.Price>> = Map.new()
+    let splits: Map<str, Vec<engine.canonical.Split>> = Map.new()
+    let rates: Map<str, Vec<engine.canonical.Rate>> = Map.new()
+    for series in request.prices {
+        let name = contracts.Series.Prices { asset: series.asset.clone() }
+        if prices.contains(plain(series.asset)) { fail contracts.RequestError.DuplicateSeries { series: name } }
+        let rows: Vec<engine.canonical.Price> = Vec.with_capacity(series.rows.len())
+        for row in series.rows {
+            let date = read_date(row.date)
+            if !rows.is_empty() && !is_after(date, rows[rows.len() - 1].date) { fail unordered(name, row.date) }
+            let adjusted_close: Option<f64> = if row.adjusted_close is .Some(x) { .Some(x) } else { .None }
+            rows.push(engine.canonical.Price {
+                date, close: row.close, adjusted_close, open: .None, high: .None, low: .None, volume: .None
+            })
+        }
+        prices.insert(plain(series.asset), rows)
+    }
+    for series in request.splits {
+        let name = contracts.Series.Splits { asset: series.asset.clone() }
+        if splits.contains(plain(series.asset)) { fail contracts.RequestError.DuplicateSeries { series: name } }
+        let rows: Vec<engine.canonical.Split> = []
+        for row in series.rows {
+            let date = read_date(row.date)
+            if !rows.is_empty() && !is_after(date, rows[rows.len() - 1].date) { fail unordered(name, row.date) }
+            rows.push(engine.canonical.Split { date, ratio: row.ratio })
+        }
+        splits.insert(plain(series.asset), rows)
+    }
+    for series in request.rates {
+        let name = contracts.Series.Rates { pair: series.pair.clone() }
+        if rates.contains(pair_name(series.pair)) { fail contracts.RequestError.DuplicateSeries { series: name } }
+        let rows: Vec<engine.canonical.Rate> = Vec.with_capacity(series.rows.len())
+        for row in series.rows {
+            let date = read_date(row.date)
+            if !rows.is_empty() && !is_after(date, rows[rows.len() - 1].date) { fail unordered(name, row.date) }
+            rows.push(engine.canonical.Rate { date, rate: row.rate })
+        }
+        rates.insert(pair_name(series.pair), rows)
+    }
+    Observations { prices, splits, rates }
+}
+
+priv fn read_date(date: contracts.CalendarDate) -> std.time.Date { std.time.civil_from_days(day_of(date)) }
+
+priv fn is_after(a: std.time.Date, b: std.time.Date) -> bool {
+    std.time.days_from_civil(a) > std.time.days_from_civil(b)
+}
+
+priv fn unordered(series: contracts.Series, date: contracts.CalendarDate) -> contracts.RequestError {
+    .UnorderedSeries { series: series.clone(), date: date.clone() }
+}

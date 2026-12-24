@@ -1,0 +1,28 @@
+/// Accepted observations: valid, one per date, in date order. `engine.normalize` produces them from
+/// provider bytes, and valuation reads them.
+namespace engine.canonical
+
+/// A daily bar. `close` is the raw close. Every price is positive and finite.
+pub struct Price {
+    pub date: std.time.Date
+    pub open: Option<f64>
+    pub high: Option<f64>
+    pub low: Option<f64>
+    pub close: f64
+    pub adjusted_close: Option<f64>
+    pub volume: Option<f64>
+}
+
+/// Units of the quote currency that one unit of the base currency buys.
+@derive(Copy)
+pub struct Rate {
+    pub date: std.time.Date
+    pub rate: f64
+}
+
+/// New shares per old share, from the ex-date `date`.
+@derive(Copy)
+pub struct Split {
+    pub date: std.time.Date
+    pub ratio: f64
+}

@@ -1,0 +1,16 @@
+namespace engine.abi
+
+/// Plans portfolios: `contracts.PlanRequest` to `contracts.PlanResult`, both UTF-8 JSON.
+@export("plan_portfolios")
+pub fn plan_portfolios(input: [u8], mut result: [u32]) -> u32 {
+    let text = engine.valuation.plan_json(input)
+    provide { Runtime } { provide { std.Unsafe } { return_bytes(std.bytes.of_str(text), mut result) } }
+}
+
+/// Values planned portfolios: `contracts.ReturnsRequest` to `contracts.ReturnsResult`, both UTF-8
+/// JSON.
+@export("value_portfolios")
+pub fn value_portfolios(input: [u8], mut result: [u32]) -> u32 {
+    let text = engine.valuation.value_json(input)
+    provide { Runtime } { provide { std.Unsafe } { return_bytes(std.bytes.of_str(text), mut result) } }
+}

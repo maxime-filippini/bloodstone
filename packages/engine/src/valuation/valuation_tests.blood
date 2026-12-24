@@ -1,0 +1,553 @@
+namespace engine.valuation
+
+// A small catalog. ALFA trades in EUR on SOUTH, BETA in USD and GAMA in GBP on NORTH. SOUTH is
+// closed on Thursday 7 March 2024.
+
+priv fn on(date: str) -> contracts.CalendarDate { contracts.CalendarDate(date.clone()) }
+
+priv fn name(text: str) -> contracts.Name { contracts.Name(text.clone()) }
+
+priv fn currency(code: str) -> contracts.Currency { contracts.Currency(code.clone()) }
+
+priv fn pair(base: str, quote: str) -> contracts.Pair { contracts.Pair { base: currency(base), quote: currency(quote) } }
+
+priv fn security(asset: str, quantity: str) -> contracts.Holding {
+    .Security { asset: name(asset), quantity: contracts.Quantity(quantity.clone()) }
+}
+
+priv fn cash(code: str, amount: str) -> contracts.Holding {
+    .Cash { currency: currency(code), amount: contracts.Money(amount.clone()) }
+}
+
+priv fn snapshot(date: str, move holdings: Vec<contracts.Holding>) -> contracts.Snapshot {
+    contracts.Snapshot { date: on(date), holdings }
+}
+
+priv fn portfolio(id: str, base: str, move snapshots: Vec<contracts.Snapshot>) -> contracts.PortfolioRequest {
+    contracts.PortfolioRequest { portfolio: name(id), base_currency: currency(base), start: .None, snapshots }
+}
+
+priv fn closed_on(move closures: Vec<contracts.CalendarDate>) -> contracts.Calendar {
+    contracts.Calendar { first: on("2024-01-01"), last: on("2024-12-31"), closures }
+}
+
+priv fn catalog() -> contracts.Catalog {
+    contracts.Catalog {
+        assets: [
+            contracts.Asset { asset: name("ALFA"), market: name("SOUTH"), currency: currency("EUR") }
+            contracts.Asset { asset: name("BETA"), market: name("NORTH"), currency: currency("USD") }
+            contracts.Asset { asset: name("GAMA"), market: name("NORTH"), currency: currency("GBP") }
+        ]
+        markets: [
+            contracts.Market { market: name("NORTH"), calendar: closed_on([]) }
+            contracts.Market { market: name("SOUTH"), calendar: closed_on([on("2024-03-07")]) }
+        ]
+        fx: closed_on([])
+        pairs: [pair("EUR", "USD"), pair("USD", "GBP"), pair("USD", "EUR")]
+    }
+}
+
+priv fn request(as_of: str, move portfolios: Vec<contracts.PortfolioRequest>) -> contracts.PlanRequest {
+    contracts.PlanRequest { version: 1, policy: 1, as_of: on(as_of), portfolios, catalog: catalog() }
+}
+
+priv fn portfolio_error(outcome: contracts.PortfolioPlan) -> str {
+    match outcome { .Planned { .. } => "planned", .Refused { error, .. } => std.json.encode(error) }
+}
+
+/// The plan of the only portfolio of a request, or its error as JSON.
+priv fn planned(r: contracts.PlanRequest) -> Result<contracts.Plan, str> {
+    match plan(r).outcome {
+        .Planned { portfolios, .. } => match portfolios[0] {
+            .Planned { plan } => .Ok(plan.clone())
+            .Refused { error, .. } => .Err(std.json.encode(error))
+        }
+        .Refused { error } => .Err(std.json.encode(error))
+    }
+}
+
+/// Why a portfolio with these snapshots is not planned.
+priv fn refusal(as_of: str, move snapshots: Vec<contracts.Snapshot>) -> str {
+    match planned(request(as_of, [portfolio("p", "USD", snapshots)])) { .Ok(_) => "planned", .Err(e) => e }
+}
+
+priv fn catalog_refusal(changed: contracts.Catalog) -> str {
+    let r = request("2024-03-08", [portfolio("p", "USD", [snapshot("2024-03-04", [security("ALFA", "1")])])])
+    r.catalog = changed.clone()
+    match planned(r) { .Ok(_) => "planned", .Err(e) => e }
+}
+
+priv fn series_names(result: contracts.PlanResult) -> Vec<str> {
+    match result.outcome {
+        .Planned { series, .. } => series.map { s => series_name(s) }
+        .Refused { .. } => []
+    }
+}
+
+// The planner.
+
+test "a series is requested once for all portfolios, past holdings and foreign cash included" {
+    let sold = portfolio("sold", "USD", [
+        snapshot("2024-03-04", [security("ALFA", "10"), security("BETA", "5")])
+        snapshot("2024-03-06", [security("BETA", "5"), cash("GBP", "12.50")])
+    ])
+    let same = portfolio("same", "USD", [snapshot("2024-03-05", [security("BETA", "1"), cash("EUR", "-1")])])
+    let result = plan(request("2024-03-08", [sold, same]))
+    assert series_names(result) == [
+        "prices ALFA", "splits ALFA", "prices BETA", "splits BETA", "rates EUR/USD", "rates USD/GBP"
+    ]
+}
+
+test "holdings in force at the start count and superseded ones do not" {
+    let p = portfolio("p", "USD", [
+        snapshot("2024-03-08", [security("BETA", "1")])
+        snapshot("2024-03-04", [security("ALFA", "1")])
+        snapshot("2024-03-01", [security("GAMA", "1")])
+    ])
+    p.start = .Some(on("2024-03-06"))
+    let .Ok(got) = planned(request("2024-03-12", [p])) else { assert false; return }
+    assert got.start == "2024-03-06"
+    assert got.snapshots.map { s => plain(s.date) } == ["2024-03-04", "2024-03-08"]
+    assert got.assets.map { a => plain(a.asset) } == ["ALFA", "BETA"]
+}
+
+test "a zero holding, base cash and unused catalog entries need nothing" {
+    let p = portfolio("p", "USD", [
+        snapshot("2024-03-04", [security("ALFA", "0"), security("BETA", "1"), cash("GBP", "-0.00"), cash("USD", "7")])
+    ])
+    let .Ok(got) = planned(request("2024-03-08", [p])) else { assert false; return }
+    assert required_series(got).map { s => series_name(s) } == ["prices BETA", "splits BETA"]
+    assert got.markets.len() == 1 && got.conversions.is_empty() && got.fx is .None
+}
+
+test "a pair is used directly, else as its opposite, and never through a third currency" {
+    let held: Vec<contracts.Snapshot> = [snapshot("2024-03-04", [cash("EUR", "1"), cash("GBP", "1")])]
+    let .Ok(usd) = planned(request("2024-03-08", [portfolio("p", "USD", held.clone())])) else { assert false; return }
+    // Both directions of EUR and USD exist. Only USD/GBP does for GBP.
+    assert usd.conversions.map { c => pair_name(c.pair) } == ["EUR/USD", "USD/GBP"]
+    assert !usd.conversions[0].inverted && usd.conversions[1].inverted
+    // EUR/USD and USD/GBP would lead from EUR to GBP.
+    let gbp = planned(request("2024-03-08", [portfolio("p", "GBP", held)]))
+    assert gbp is .Err(e) && e == "{\"_tag\":\"missing_pair\",\"currency\":\"EUR\",\"base_currency\":\"GBP\"}"
+}
+
+test "an ambiguous or unknown holding is refused by name" {
+    let one = snapshot("2024-03-04", [security("BETA", "1")])
+    assert refusal("2024-03-08", [one.clone(), one.clone()]) == "{\"_tag\":\"duplicate_snapshot\",\"date\":\"2024-03-04\"}"
+    assert refusal("2024-03-08", [snapshot("2024-03-04", [security("BETA", "1"), security("BETA", "0")])])
+        == "{\"_tag\":\"duplicate_holding\",\"date\":\"2024-03-04\",\"asset\":\"BETA\"}"
+    assert refusal("2024-03-08", [snapshot("2024-03-04", [cash("USD", "1"), cash("USD", "2")])])
+        == "{\"_tag\":\"duplicate_cash\",\"date\":\"2024-03-04\",\"currency\":\"USD\"}"
+    assert refusal("2024-03-08", [snapshot("2024-03-04", [security("OMEGA", "0")])])
+        == "{\"_tag\":\"unknown_asset\",\"date\":\"2024-03-04\",\"asset\":\"OMEGA\"}"
+    let huge = "1"
+    for _ in 0..309 { huge.push("0") }
+    assert refusal("2024-03-08", [snapshot("2024-03-04", [cash("USD", huge)])])
+        == "{\"_tag\":\"amount_too_large\",\"date\":\"2024-03-04\",\"currency\":\"USD\"}"
+}
+
+test "a range without a snapshot is refused" {
+    assert refusal("2024-03-08", []) == "{\"_tag\":\"no_snapshot\"}"
+    assert refusal("2024-03-08", [snapshot("2024-03-09", [])]) == "{\"_tag\":\"no_snapshot\"}"
+    let p = portfolio("p", "USD", [snapshot("2024-03-04", [])])
+    p.start = .Some(on("2024-03-09"))
+    assert planned(request("2024-03-08", [p])) is .Err(e)
+        && e == "{\"_tag\":\"empty_range\",\"start\":\"2024-03-09\",\"as_of\":\"2024-03-08\"}"
+}
+
+test "a catalog with two entries of one name is refused whole" {
+    let twice = catalog()
+    twice.assets.push(twice.assets[0].clone())
+    assert catalog_refusal(twice) == "{\"_tag\":\"duplicate_asset\",\"asset\":\"ALFA\"}"
+    twice = catalog()
+    twice.markets.push(twice.markets[1].clone())
+    assert catalog_refusal(twice) == "{\"_tag\":\"duplicate_market\",\"market\":\"SOUTH\"}"
+    twice = catalog()
+    twice.pairs.push(pair("EUR", "USD"))
+    assert catalog_refusal(twice) == "{\"_tag\":\"duplicate_pair\",\"pair\":{\"base\":\"EUR\",\"quote\":\"USD\"}}"
+}
+
+test "a missing market or pair is refused" {
+    let changed = catalog()
+    changed.markets.clear()
+    assert catalog_refusal(changed) == "{\"_tag\":\"unknown_market\",\"asset\":\"ALFA\",\"market\":\"SOUTH\"}"
+    changed = catalog()
+    changed.pairs.clear()
+    assert catalog_refusal(changed) == "{\"_tag\":\"missing_pair\",\"currency\":\"EUR\",\"base_currency\":\"USD\"}"
+}
+
+test "a calendar must cover the range and the latest open day before it" {
+    let changed = catalog()
+    changed.markets[1].calendar.last = on("2024-03-07")
+    assert catalog_refusal(changed) == "{\"_tag\":\"market_not_covered\",\"market\":\"SOUTH\",\"date\":\"2024-03-08\"}"
+    changed = catalog()
+    changed.markets[1].calendar.first = on("2024-03-05")
+    assert catalog_refusal(changed) == "{\"_tag\":\"market_not_covered\",\"market\":\"SOUTH\",\"date\":\"2024-03-04\"}"
+    // Covered from the 4th, but closed then, so an earlier day has the quote.
+    changed = catalog()
+    changed.markets[1].calendar.first = on("2024-03-04")
+    changed.markets[1].calendar.closures.push(on("2024-03-04"))
+    assert catalog_refusal(changed) == "{\"_tag\":\"market_not_covered\",\"market\":\"SOUTH\",\"date\":\"2024-03-03\"}"
+    changed = catalog()
+    changed.fx.last = on("2024-03-05")
+    assert catalog_refusal(changed) == "{\"_tag\":\"fx_not_covered\",\"date\":\"2024-03-06\"}"
+}
+
+test "a calendar covers splits since a snapshot from before the range" {
+    let p = portfolio("p", "USD", [snapshot("2024-01-15", [security("BETA", "1")])])
+    p.start = .Some(on("2024-03-04"))
+    let r = request("2024-03-08", [p])
+    r.catalog.markets[0].calendar.first = on("2024-03-01")
+    assert planned(r) is .Err(e) && e == "{\"_tag\":\"market_not_covered\",\"market\":\"NORTH\",\"date\":\"2024-01-15\"}"
+}
+
+test "one refused portfolio leaves the others planned" {
+    let good = portfolio("good", "USD", [snapshot("2024-03-04", [security("BETA", "1")])])
+    let bad = portfolio("bad", "USD", [snapshot("2024-03-04", [security("OMEGA", "1")])])
+    let .Planned { portfolios, series } = plan(request("2024-03-08", [bad, good.clone()])).outcome else { assert false; return }
+    assert portfolio_error(portfolios[0]).contains("unknown_asset") && portfolio_error(portfolios[1]) == "planned"
+    assert series.len() == 2
+    assert planned(request("2024-03-08", [good.clone(), good])) is .Err(e)
+        && e == "{\"_tag\":\"duplicate_portfolio\",\"portfolio\":\"good\"}"
+}
+
+test "an unknown policy is refused by the planner and by the return engine" {
+    let r = request("2024-03-08", [portfolio("p", "USD", [snapshot("2024-03-04", [security("BETA", "1")])])])
+    let .Ok(known) = planned(r) else { assert false; return }
+    r.policy = contracts.Positive(2)
+    assert planned(r) is .Err(e) && e == "{\"_tag\":\"unsupported_policy\",\"found\":2}"
+    known.policy = contracts.Positive(2)
+    assert value_error(known, market_data()) == "{\"_tag\":\"unsupported_policy\",\"found\":2}"
+}
+
+// The return engine, on synthetic columns.
+
+priv fn civil(date: str) -> std.time.Date { std.time.civil_from_days(day_of(on(date))) }
+
+priv fn quote(date: str, close: f64, adjusted_close: Option<f64>) -> engine.canonical.Price {
+    engine.canonical.Price { date: civil(date), open: .None, high: .None, low: .None, close, adjusted_close, volume: .None }
+}
+
+/// Weekday rows from 1 March 2024, with adjusted closes equal to the closes.
+priv fn quotes(closes: Vec<f64>) -> Vec<engine.canonical.Price> {
+    let rows: Vec<engine.canonical.Price> = []
+    let day = day_of(on("2024-03-01"))
+    for close in closes {
+        while !is_open(open_days(closed_on([])), day) { day += 1 }
+        rows.push(quote(plain(date_of(day)), close, .Some(close)))
+        day += 1
+    }
+    rows
+}
+
+priv fn rates(values: Vec<f64>) -> Vec<engine.canonical.Rate> {
+    quotes(values).map { q => engine.canonical.Rate { date: q.date, rate: q.close } }
+}
+
+/// Every weekday from 1 to 15 March, so with a row for ALFA on the 7th, when SOUTH is closed.
+priv fn market_data() -> Observations {
+    let prices: Map<str, Vec<engine.canonical.Price>> = Map.new()
+    prices.insert("ALFA", quotes([99.0, 100.0, 102.0, 105.0, 500.0, 108.0, 107.0, 109.0, 110.0, 108.0, 111.0]))
+    prices.insert("BETA", quotes([49.0, 50.0, 51.0, 50.0, 52.0, 51.0, 52.0, 53.0, 52.0, 54.0, 55.0]))
+    prices.insert("GAMA", quotes([20.0, 21.0, 20.0, 22.0, 23.0, 22.0, 21.0, 22.0, 24.0, 23.0, 25.0]))
+    let splits: Map<str, Vec<engine.canonical.Split>> = Map.new()
+    for asset in ["ALFA", "BETA", "GAMA"] { splits.insert(asset.clone(), []) }
+    let fixings: Map<str, Vec<engine.canonical.Rate>> = Map.new()
+    fixings.insert("EUR/USD", rates([1.09, 1.1, 1.12, 1.1, 1.12, 1.11, 1.12, 1.13, 1.12, 1.1, 1.09]))
+    fixings.insert("USD/EUR", rates([0.92, 0.91, 0.89, 0.91, 0.89, 0.9, 0.89, 0.88, 0.89, 0.91, 0.92]))
+    fixings.insert("USD/GBP", rates([0.8, 0.79, 0.78, 0.79, 0.8, 0.81, 0.8, 0.79, 0.78, 0.8, 0.81]))
+    Observations { prices, splits, rates: fixings }
+}
+
+priv fn value_error(plan: contracts.Plan, data: Observations) -> str {
+    try {
+        let _ = value(plan, data)?
+        "valued"
+    } catch { error => std.json.encode(error) }
+}
+
+/// What the CLI would write for one portfolio.
+priv fn valued(p: contracts.PortfolioRequest, as_of: str, data: Observations) -> contracts.Valuation {
+    let .Ok(planned) = planned(request(as_of, [p.clone()])) else { assert false; return empty_valuation() }
+    describe(planned, value(planned, data) catch { _ => { assert false; return empty_valuation() } })
+}
+
+priv fn empty_valuation() -> contracts.Valuation {
+    contracts.Valuation {
+        portfolio: name("none"), policy: 1, base_currency: currency("USD"), as_of: on("2024-01-01"), base_date: .None, returns: [], series: []
+        coverage: contracts.Coverage { first: .None, last: .None, valid: 0, withheld: 0, reasons: [] }
+    }
+}
+
+/// `date value` or `date reason,reason` for each return.
+priv fn lines(v: contracts.Valuation) -> Vec<str> {
+    v.returns.map { r => match r.value {
+        .Value { value } => "${plain(r.date)} ${near(value)}"
+        .Withheld { reasons } => "${plain(r.date)} ${std.json.encode(reasons)}"
+    } }
+}
+
+/// A return in units of 1e-12.
+priv fn near(x: f64) -> str { "${std.f64.round(x * 1e12).to_i64()}" }
+
+priv fn is_close(v: contracts.PortfolioReturn, want: f64) -> bool {
+    v.value is .Value { value } && std.f64.abs(value - want) <= 1e-12
+}
+
+priv fn mixed(id: str) -> contracts.PortfolioRequest {
+    portfolio(id, "USD", [
+        snapshot("2024-03-04", [security("ALFA", "10"), security("BETA", "20"), cash("EUR", "500")])
+        snapshot("2024-03-06", [security("ALFA", "5"), security("GAMA", "31"), cash("EUR", "525")])
+    ])
+}
+
+
+/// One holding of BETA in USD and nothing else.
+priv fn beta(quantity: str) -> contracts.PortfolioRequest {
+    portfolio("beta", "USD", [snapshot("2024-03-04", [security("BETA", quantity)])])
+}
+
+priv fn as_text(v: contracts.Valuation) -> str { std.json.encode(v) }
+
+test "the returns feed the risk models as they are" {
+    let .Ok(plan) = planned(request("2024-03-15", [mixed("p")])) else { assert false; return }
+    let got = value(plan, market_data())?
+    let model = engine.risk.Model.Historical { confidence: 0.5, window: 2, interpolation: .Linear }
+    let forecasts = model.forecasts(got.returns)?
+    assert got.returns.len() == 9 && forecasts.len() == 9
+    assert got.base_date is .Some(day) && std.time.format_date(day) == "2024-03-04"
+}
+
+test "no later row or snapshot changes an earlier return" {
+    let whole = valued(mixed("p"), "2024-03-15", market_data())
+    let full = lines(whole)
+    for count in 0..full.len() {
+        let as_of = if count == 0 { "2024-03-04" } else { plain(whole.returns[count - 1].date) }
+        // The same data to an earlier cutoff.
+        let cut = valued(mixed("p"), as_of, market_data())
+        assert lines(cut) == full.slice(0, count)
+        // Everything after that cutoff is replaced, and the answer is the same to the letter.
+        let changed = market_data()
+        for id in ["ALFA", "BETA", "GAMA"] {
+            let rows = changed.prices.get(id)?
+            for row in mut rows {
+                if day_of(date_of(std.time.days_from_civil(row.date))) > day_of(on(as_of)) { row.close = 1.0; row.adjusted_close = .None }
+            }
+            changed.prices.insert(id.clone(), rows)
+            changed.splits.insert(id.clone(), [engine.canonical.Split { date: civil("2024-03-18"), ratio: 3.0 }])
+        }
+        let p = mixed("p")
+        p.snapshots.push(snapshot("2024-03-18", [security("OMEGA", "1"), security("OMEGA", "1")]))
+        assert as_text(valued(p, as_of, changed)) == as_text(cut)
+    }
+}
+
+test "a contribution or a withdrawal is not performance" {
+    let before = snapshot("2024-03-04", [security("BETA", "10"), cash("USD", "100")])
+    let kept = valued(portfolio("p", "USD", [before.clone()]), "2024-03-06", market_data())
+    for amount in ["1000100", "-400"] {
+        let moved = valued(portfolio("p", "USD", [
+            before.clone(), snapshot("2024-03-05", [security("BETA", "10"), cash("USD", amount)])
+        ]), "2024-03-06", market_data())
+        assert lines(moved)[0] == lines(kept)[0]
+        assert lines(moved)[1] != lines(kept)[1]
+    }
+    // 10 of BETA from 50 to 51 with 100 in cash.
+    assert is_close(kept.returns[0], 10.0 / 600.0)
+}
+
+test "a short series withholds its own portfolio and leaves the others whole" {
+    let data = market_data()
+    data.prices.insert("GAMA", quotes([20.0, 21.0, 20.0]))
+    let short = portfolio("short", "GBP", [snapshot("2024-03-04", [security("GAMA", "1")])])
+    let long = beta("3")
+    let result = plan(request("2024-03-15", [short, long.clone()]))
+    let .Planned { portfolios, .. } = result.outcome else { assert false; return }
+    let plans: Vec<contracts.Plan> = []
+    for p in portfolios { if p is .Planned { plan } { plans.push(plan.clone()) } }
+    let cut = describe(plans[0], value(plans[0], data)?)
+    assert cut.returns.len() == 9 && cut.coverage.valid == 1 && cut.coverage.withheld == 8
+    assert cut.series[0].gaps.len() == 1 && cut.series[0].gaps[0].dates == 8
+    assert cut.series[0].gaps[0].reason == .MissingQuote && cut.series[0].gaps[0].first == "2024-03-06"
+    let whole = describe(plans[1], value(plans[1], data)?)
+    assert whole.coverage.valid == 9 && as_text(whole) == as_text(valued(long, "2024-03-15", market_data()))
+}
+
+test "a portfolio gives the same plan and returns alone and in a batch" {
+    let batch: Vec<contracts.PortfolioRequest> = [
+        mixed("usd")
+        portfolio("eur", "EUR", [snapshot("2024-03-05", [security("BETA", "7"), security("ALFA", "2")])])
+        portfolio("gbp", "GBP", [snapshot("2024-03-08", [security("BETA", "1"), cash("USD", "-20.5")])])
+        beta("4")
+    ]
+    let .Planned { portfolios, .. } = plan(request("2024-03-15", batch.clone())).outcome else { assert false; return }
+    for i in 0..batch.len() {
+        let .Ok(alone) = planned(request("2024-03-15", [batch[i].clone()])) else { assert false; return }
+        assert portfolios[i] is .Planned { plan } && std.json.encode(plan) == std.json.encode(alone)
+    }
+}
+
+test "each quote may leave a residual from 0.99 to 1.15" {
+    // The adjusted close moves by `residual` while the raw close stays at 100.
+    let cases: Vec<(f64, bool)> = [(0.99, true), (0.989, false), (1.15, true), (1.151, false)]
+    for (residual, explained) in cases {
+        let data = market_data()
+        data.prices.insert("BETA", [
+            quote("2024-03-04", 100.0, .Some(100.0)), quote("2024-03-05", 100.0, .Some(100.0 * residual))
+            quote("2024-03-06", 100.0, .Some(100.0 * residual))
+        ])
+        let got = valued(beta("1"), "2024-03-06", data)
+        // The return ending on the quote stands either way.
+        assert is_close(got.returns[0], residual - 1.0)
+        assert (got.returns[1].value is .Value { .. }) == explained
+        assert got.series[0].unexplained.len() == (if explained { 0 } else { 1 })
+    }
+}
+
+test "a split hidden behind a gap in the quotes is still found" {
+    let before = quote("2024-03-04", 100.0, .Some(50.0))
+    let after: Vec<engine.canonical.Price> = [quote("2024-03-06", 52.0, .Some(52.0)), quote("2024-03-07", 53.0, .Some(53.0))]
+    // The quote of the 5th is absent, then present without an adjusted close.
+    for gap in [Vec.new<engine.canonical.Price>(), [quote("2024-03-05", 51.0, .None)]] {
+        let rows: Vec<engine.canonical.Price> = [before.clone()]
+        rows.append_cloned(gap)
+        rows.append_cloned(after)
+        let data = market_data()
+        data.prices.insert("BETA", rows)
+        let got = valued(beta("1"), "2024-03-07", data)
+        assert got.returns[2].value is .Withheld { reasons } && reasons == [contracts.WithheldReason.UnexplainedAdjustment]
+        assert got.series[0].unexplained.map { d => plain(d) } == ["2024-03-06"]
+    }
+}
+
+test "splits between an old snapshot and the range multiply the quantity" {
+    let data = market_data()
+    // Two for one on Tuesday the 5th, then three for one declared on a Sunday, which moves to the 11th.
+    data.splits.insert("BETA", [
+        engine.canonical.Split { date: civil("2024-03-05"), ratio: 2.0 }
+        engine.canonical.Split { date: civil("2024-03-10"), ratio: 3.0 }
+    ])
+    data.prices.insert("BETA", [
+        quote("2024-03-04", 60.0, .Some(10.0)), quote("2024-03-05", 30.0, .Some(10.0)), quote("2024-03-06", 30.0, .Some(10.0))
+        quote("2024-03-07", 30.0, .Some(10.0)), quote("2024-03-08", 30.0, .Some(10.0)), quote("2024-03-11", 10.0, .Some(10.0))
+        quote("2024-03-12", 11.0, .Some(11.0))
+    ])
+    let p = portfolio("p", "USD", [snapshot("2024-03-04", [security("BETA", "1"), cash("USD", "40")])])
+    p.start = .Some(on("2024-03-11"))
+    let got = valued(p, "2024-03-12", data)
+    // Six shares at 10 and 40 in cash.
+    assert got.returns.len() == 1 && is_close(got.returns[0], 0.06)
+}
+
+test "a closure of the FX calendar carries the rate, for 14 days at most" {
+    let closures: Vec<contracts.CalendarDate> = []
+    for day in day_of(on("2024-03-05"))..day_of(on("2024-03-30")) { closures.push(date_of(day)) }
+    let r = request("2024-03-19", [portfolio("p", "USD", [snapshot("2024-03-15", [security("BETA", "1"), cash("EUR", "10")])])])
+    r.catalog.fx = closed_on(closures)
+    let .Ok(plan) = planned(r) else { assert false; return }
+    let data = market_data()
+    data.prices.insert("BETA", [
+        quote("2024-03-15", 89.0, .Some(89.0)), quote("2024-03-18", 90.0, .Some(90.0)), quote("2024-03-19", 91.0, .Some(91.0))
+    ])
+    data.rates.insert("EUR/USD", [engine.canonical.Rate { date: civil("2024-03-04"), rate: 1.1 }])
+    let got = describe(plan, value(plan, data)?)
+    assert is_close(got.returns[0], 0.01)
+    assert got.returns[1].value is .Withheld { reasons } && reasons == [contracts.WithheldReason.StaleFx]
+    // The 15th and 18th were carried, and the 19th was too late.
+    assert got.series[1].rows == 1 && got.series[1].carried == 2
+    assert got.series[1].gaps.len() == 1 && got.series[1].gaps[0].first == "2024-03-19"
+}
+
+test "every reason is reported once and in order, and the last one only alone" {
+    let data = market_data()
+    data.prices.insert("ALFA", [])
+    data.prices.insert("BETA", quotes([49.0, 50.0]))
+    data.rates.insert("EUR/USD", [])
+    data.prices.insert("GAMA", [
+        quote("2024-03-04", 10.0, .Some(20.0)), quote("2024-03-05", 10.0, .Some(10.0)), quote("2024-03-06", 10.0, .None)
+    ])
+    let p = portfolio("p", "USD", [snapshot("2024-03-04", [cash("EUR", "1"), security("GAMA", "1"), security("ALFA", "1")])])
+    let got = valued(p, "2024-03-06", data)
+    assert got.returns[1].value is .Withheld { reasons } && reasons == [
+        contracts.WithheldReason.MissingQuote, contracts.WithheldReason.MissingAdjustment
+        contracts.WithheldReason.UnexplainedAdjustment, contracts.WithheldReason.MissingFx
+    ]
+    // Both ends are reported: no quote at the start, no adjusted close at the end.
+    data.prices.insert("BETA", [quote("2024-03-05", 50.0, .None)])
+    let ends = valued(beta("1"), "2024-03-05", data)
+    assert ends.returns[0].value is .Withheld { reasons } && reasons == [
+        contracts.WithheldReason.MissingQuote, contracts.WithheldReason.MissingAdjustment
+    ]
+    data.prices.insert("BETA", quotes([49.0, 50.0]))
+    // An overdraft that would be a nonpositive start, with a quote missing at the end.
+    let owing = portfolio("p", "USD", [snapshot("2024-03-04", [security("BETA", "1"), cash("USD", "-60")])])
+    let withheld = valued(owing, "2024-03-05", data)
+    assert withheld.returns[0].value is .Withheld { reasons } && reasons == [contracts.WithheldReason.MissingQuote]
+}
+
+test "the report counts closed days, carried dates and coverage" {
+    let got = valued(mixed("p"), "2024-03-08", market_data())
+    let alfa = got.series[0].clone()
+    // SOUTH is closed on the 7th. The row of that day is ignored, and the 6th is carried to it.
+    assert alfa.series is .Prices { asset } && asset == "ALFA"
+    assert alfa.rows == 4 && alfa.on_closed_days == 1 && alfa.carried == 1 && alfa.gaps.is_empty()
+    assert alfa.first is .Some(day) && day == "2024-03-04"
+    assert got.coverage.valid == 4 && got.coverage.withheld == 0 && got.coverage.reasons.is_empty()
+}
+
+test "a cash-only portfolio follows the FX calendar, and an empty range has no base date" {
+    let p = portfolio("p", "USD", [snapshot("2024-03-02", [cash("USD", "5")])])
+    let got = valued(p, "2024-03-05", market_data())
+    assert got.base_date is .Some(day) && day == "2024-03-04"
+    assert lines(got) == ["2024-03-05 0"]
+    let weekend = valued(p, "2024-03-03", market_data())
+    assert weekend.base_date is .None && weekend.returns.is_empty()
+}
+
+test "text becomes the nearest number, rounded once" {
+    assert quantity_of(contracts.Quantity("-9223372036854775808")) == -9223372036854775808.0
+    // 2^53 + 1 lies between two doubles, and goes to the even one.
+    assert quantity_of(contracts.Quantity("9007199254740993")) == 9007199254740992.0
+    // Rounding the whole part first would give 9007199254740992.
+    assert amount_of(contracts.Money("9007199254740993.00000000000000000001")) == 9007199254740994.0
+    assert amount_of(contracts.Money("-0.10")) == -0.1
+}
+
+test "a value beyond the largest double fails the portfolio" {
+    let data = market_data()
+    data.prices.insert("BETA", [quote("2024-03-04", 1e300, .Some(1.0)), quote("2024-03-05", 1e300, .Some(1.0))])
+    let .Ok(plan) = planned(request("2024-03-05", [beta("1000000000000")])) else { assert false; return }
+    assert value_error(plan, data) == "{\"_tag\":\"value_too_large\",\"date\":\"2024-03-05\"}"
+}
+
+test "a plan that the planner would not make is refused, and so is a missing series" {
+    let .Ok(good) = planned(request("2024-03-08", [mixed("p")])) else { assert false; return }
+    let data = market_data()
+    assert value_error(good, data) == "valued"
+    let changed = good.clone()
+    changed.conversions[0].inverted = true
+    assert value_error(changed, data) == "{\"_tag\":\"invalid_plan\"}"
+    changed = good.clone()
+    changed.assets.push(changed.assets[0].clone())
+    assert value_error(changed, data) == "{\"_tag\":\"invalid_plan\"}"
+    changed = good.clone()
+    changed.fx = .None
+    assert value_error(changed, data) == "{\"_tag\":\"fx_not_covered\",\"date\":\"2024-03-04\"}"
+    let _ = data.splits.remove("GAMA")
+    assert value_error(good, data) == "{\"_tag\":\"missing_series\",\"series\":{\"_tag\":\"splits\",\"asset\":\"GAMA\"}}"
+}
+
+// The JSON requests.
+
+priv fn priced(rows: str) -> str {
+    value_json("{\"version\":1,\"plans\":[],\"prices\":[${rows}],\"splits\":[],\"rates\":[]}")
+}
+
+test "unreadable, repeated and unordered input is refused whole" {
+    assert plan_json("{}").contains("\"unreadable\"") && value_json("[").contains("\"unreadable\"")
+    assert plan_json("{\"version\":2}").contains("\"unreadable\"")
+    let row = "{\"date\":\"2024-03-04\",\"close\":1,\"adjusted_close\":null}"
+    assert priced("{\"asset\":\"A\",\"rows\":[${row}]}").contains("\"portfolios\":[]")
+    assert priced("{\"asset\":\"A\",\"rows\":[]},{\"asset\":\"A\",\"rows\":[]}").contains("duplicate_series")
+    assert priced("{\"asset\":\"A\",\"rows\":[${row},${row}]}").contains("\"unordered_series\"")
+}

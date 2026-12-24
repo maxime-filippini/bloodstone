@@ -1,0 +1,450 @@
+/// Base-currency returns of a planned portfolio, by the rules of docs/CONVENTIONS.md.
+namespace engine.valuation
+
+/// Accepted observations by series. Each one is in date order with one row per date.
+pub struct Observations {
+    /// By asset.
+    pub prices: Map<str, Vec<engine.canonical.Price>>
+    pub splits: Map<str, Vec<engine.canonical.Split>>
+    /// By `pair_name`.
+    pub rates: Map<str, Vec<engine.canonical.Rate>>
+}
+
+pub struct Valuation {
+    /// The first portfolio date, which has no return. `.None` when the range has none.
+    pub base_date: Option<std.time.Date>
+    /// One for each later portfolio date, as the risk models read them.
+    pub returns: Vec<engine.risk.DatedReturn>
+    /// Why each return without a value has none, in the order of `returns`.
+    pub withheld: Vec<Withheld>
+    /// The prices of each asset of the plan, then the rates of each pair.
+    pub series: Vec<contracts.SeriesReport>
+}
+
+pub struct Withheld {
+    pub date: std.time.Date
+    /// In reporting order.
+    pub reasons: Vec<contracts.WithheldReason>
+}
+
+/// Values one portfolio. The result depends only on the plan and the series it names. Rows after
+/// the cutoff are never read.
+pub fn value(plan: contracts.Plan, observations: Observations) -> Valuation fails { contracts.PortfolioError } {
+    let policy = check_plan(plan)?
+    let end = day_of(plan.as_of)
+    let calendars = plan.markets.map { m => open_days(m.calendar) }
+    if plan.fx is .Some(fx) { calendars.push(open_days(fx)) }
+    let holdings = resolve_holdings(plan)
+    let rates = read_rates(plan, observations, holdings, calendars, end)?
+    let assets = read_assets(plan, observations, holdings, calendars, end, policy)?
+
+    let returns: Vec<engine.risk.DatedReturn> = []
+    let withheld: Vec<Withheld> = []
+    let held: u64 = 0
+    let from = day_of(plan.start)
+    while from <= end {
+        while held + 1 < holdings.len() && holdings[held + 1].day <= from { held += 1 }
+        if any_open(holdings[held], calendars, from) { break }
+        from += 1
+    }
+    let base_date: Option<std.time.Date> = if from <= end { .Some(std.time.civil_from_days(from)) } else { .None }
+    while from <= end {
+        while held + 1 < holdings.len() && holdings[held + 1].day <= from { held += 1 }
+        let to = from + 1
+        while to <= end && !any_open(holdings[held], calendars, to) { to += 1 }
+        if to > end { break }
+        let date = std.time.civil_from_days(to)
+        match interval(holdings[held], mut assets, mut rates, calendars, policy, from, to)? {
+            .Ok(x) => returns.push(engine.risk.DatedReturn { date, value: .Some(x) })
+            .Err(reasons) => {
+                returns.push(engine.risk.DatedReturn { date, value: .None })
+                withheld.push(Withheld { date, reasons })
+            }
+        }
+        from = to
+    }
+
+    let series: Vec<contracts.SeriesReport> = []
+    for i in 0..assets.len() {
+        let asset = plan.assets[i].asset.clone()
+        series.push(report(assets[i].track, .Prices { asset }, assets[i].breaks))
+    }
+    for i in 0..rates.len() {
+        series.push(report(rates[i].track, .Rates { pair: plan.conversions[i].pair.clone() }, []))
+    }
+    Valuation { base_date, returns, withheld, series }
+}
+
+/// The policy of a plan that the planner would make again from its own parts. Everything below
+/// relies on that: known assets and markets, one conversion per currency and enough calendar.
+priv fn check_plan(plan: contracts.Plan) -> Policy fails { contracts.PortfolioError } {
+    let .Some(numbers) = policy(plan.policy) else {
+        fail contracts.PortfolioError.UnsupportedPolicy { found: plan.policy }
+    }
+    let nothing = contracts.Calendar { first: plan.as_of.clone(), last: plan.start.clone(), closures: [] }
+    let catalog = contracts.Catalog {
+        assets: plan.assets.clone()
+        markets: plan.markets.clone()
+        fx: if plan.fx is .Some(fx) { fx.clone() } else { nothing }
+        pairs: plan.conversions.map { c => c.pair.clone() }
+    }
+    let request = contracts.PortfolioRequest {
+        portfolio: plan.portfolio.clone()
+        base_currency: plan.base_currency.clone()
+        start: .Some(plan.start.clone())
+        snapshots: plan.snapshots.clone()
+    }
+    let index = index_catalog(catalog) catch { _ => fail contracts.PortfolioError.InvalidPlan }
+    let again = plan_portfolio(request, plan.policy, plan.as_of, catalog, index)?
+    if std.json.encode(again) != std.json.encode(plan) { fail contracts.PortfolioError.InvalidPlan }
+    numbers
+}
+
+// Holdings.
+
+/// What is held from the close of `day`, without zero holdings.
+priv struct Holdings {
+    day: i64
+    positions: Vec<Position>
+    /// The calendars that make a day a portfolio date.
+    calendars: Vec<u64>
+}
+
+/// `asset` and `rate` are positions in the plan's assets and conversions. Cash has no asset, and
+/// what is in the base currency has no rate.
+@derive(Copy)
+priv struct Position {
+    asset: Option<u64>
+    rate: Option<u64>
+    amount: f64
+}
+
+priv fn resolve_holdings(plan: contracts.Plan) -> Vec<Holdings> {
+    let all: Vec<Holdings> = []
+    for snapshot in plan.snapshots {
+        let positions: Vec<Position> = []
+        let calendars: Vec<u64> = []
+        for holding in snapshot.holdings {
+            match holding {
+                .Security { asset, quantity } => {
+                    if quantity == "0" { continue }
+                    let at = index_where(plan.assets.len()) { i => plan.assets[i].asset == asset }
+                    let market = market_of(plan, at)
+                    if !calendars.contains(market) { calendars.push(market) }
+                    let rate = conversion_of(plan, plan.assets[at].currency)
+                    positions.push(Position { asset: .Some(at), rate, amount: quantity_of(quantity) })
+                }
+                .Cash { currency, amount } => {
+                    if is_zero(amount) { continue }
+                    positions.push(Position { asset: .None, rate: conversion_of(plan, currency), amount: amount_of(amount) })
+                }
+            }
+        }
+        // The FX calendar comes after the markets.
+        if calendars.is_empty() { calendars.push(plan.markets.len()) }
+        all.push(Holdings { day: day_of(snapshot.date), positions, calendars })
+    }
+    all
+}
+
+priv fn market_of(plan: contracts.Plan, asset: u64) -> u64 {
+    index_where(plan.markets.len()) { i => plan.markets[i].market == plan.assets[asset].market }
+}
+
+priv fn conversion_of(plan: contracts.Plan, currency: contracts.Currency) -> Option<u64> {
+    if currency == plan.base_currency { return .None }
+    .Some(index_where(plan.conversions.len()) { i => plan.conversions[i].currency == currency })
+}
+
+/// The first position that `holds`. A checked plan has one.
+priv fn index_where(len: u64, holds: |u64| -> bool) -> u64 {
+    for i in 0..len { if holds(i) { return i } }
+    assert false
+    len
+}
+
+priv fn any_open(holdings: Holdings, calendars: [OpenDays], day: i64) -> bool {
+    for at in holdings.calendars { if is_open(calendars[at], day) { return true } }
+    false
+}
+
+// Observations.
+
+/// The rows of one series on open days, and what became of them.
+priv struct Track {
+    calendar: u64
+    days: Vec<i64>
+    on_closed_days: u32
+    carried: u32
+    /// The latest date on which a row was carried.
+    carried_to: i64
+    gaps: Vec<Missed>
+}
+
+@derive(Copy)
+priv struct Missed { reason: contracts.WithheldReason, dates: u32, first: i64, last: i64 }
+
+@derive(Copy)
+priv struct Quote { day: i64, close: f64, adjusted: Option<f64> }
+
+/// A declared split on the open day when the price first reflects it.
+@derive(Copy)
+priv struct Split { day: i64, ratio: f64 }
+
+/// One asset. `quotes` has a row for each day of `track`.
+priv struct Priced {
+    track: Track
+    quotes: Vec<Quote>
+    splits: Vec<Split>
+    /// The days of the quotes whose adjustment is unexplained.
+    breaks: Vec<i64>
+}
+
+/// One conversion. `values` has a rate into the base currency for each day of `track`.
+priv struct Converted {
+    track: Track
+    values: Vec<f64>
+}
+
+priv fn new_track(calendar: u64) -> Track {
+    Track { calendar, days: [], on_closed_days: 0, carried: 0, carried_to: 0, gaps: [] }
+}
+
+priv fn read_assets(
+    plan: contracts.Plan, observations: Observations, holdings: [Holdings], calendars: [OpenDays], end: i64, policy: Policy
+) -> Vec<Priced> fails { contracts.PortfolioError } {
+    let assets: Vec<Priced> = []
+    for i in 0..plan.assets.len() {
+        let asset = plan.assets[i].asset.clone()
+        let .Some(prices) = observations.prices.get_view(plain(asset)) else {
+            fail contracts.PortfolioError.MissingSeries { series: .Prices { asset } }
+        }
+        let .Some(splits) = observations.splits.get_view(plain(asset)) else {
+            fail contracts.PortfolioError.MissingSeries { series: .Splits { asset } }
+        }
+        let market = market_of(plan, i)
+        let anchor = first_held(holdings) { p => p.asset == Option<u64>.Some(i) }
+        assets.push(read_prices(prices.view_of(), splits.view_of(), market, calendars[market], anchor, end, policy))
+    }
+    assets
+}
+
+/// The day of the first holdings with a position that `holds`.
+priv fn first_held(holdings: [Holdings], holds: |Position| -> bool) -> i64 {
+    for h in holdings { for p in h.positions { if holds(p) { return h.day } } }
+    assert false
+    0
+}
+
+/// Reads the rows from the latest open day at `anchor` to `end`.
+priv fn read_prices(
+    prices: [engine.canonical.Price], declared: [engine.canonical.Split]
+    market: u64, calendar: OpenDays, anchor: i64, end: i64, policy: Policy
+) -> Priced {
+    let splits: Vec<Split> = []
+    for row in declared {
+        let day = std.time.days_from_civil(row.date)
+        if day < calendar.first || day > end { continue }
+        if next_open(calendar, day, end) is .Some(moved) { splits.push(Split { day: moved, ratio: row.ratio }) }
+    }
+
+    let from = last_open(calendar, anchor) ?? anchor
+    let track = new_track(market)
+    let quotes: Vec<Quote> = []
+    let breaks: Vec<i64> = []
+    // The latest quote with an adjusted close. A split between it and the next one would show in
+    // the later one, so a quote without an adjusted close does not hide it.
+    let previous: Option<Quote> = .None
+    for row in prices {
+        let day = std.time.days_from_civil(row.date)
+        if day < calendar.first || day > end { continue }
+        if !is_open(calendar, day) {
+            if day >= from { track.on_closed_days += 1 }
+            continue
+        }
+        let quote = Quote { day, close: row.close, adjusted: row.adjusted_close }
+        if quote.adjusted is .Some(adjusted) {
+            if previous is .Some(before) && before.adjusted is .Some(earlier) {
+                let residual = (adjusted / earlier) / (quote.close / before.close) / split_ratio(splits, before.day, day)
+                // Written so that a quotient too large to represent counts as unexplained.
+                let explained = residual >= policy.min_residual && residual <= policy.max_residual
+                if !explained && day > anchor { breaks.push(day) }
+            }
+            previous = .Some(quote)
+        }
+        if day >= from {
+            track.days.push(day)
+            quotes.push(quote)
+        }
+    }
+    Priced { track, quotes, splits, breaks }
+}
+
+/// Shares at the close of `to` for each share at the close of `from`.
+priv fn split_ratio(splits: [Split], from: i64, to: i64) -> f64 {
+    let ratio = 1.0
+    for s in splits { if s.day > from && s.day <= to { ratio *= s.ratio } }
+    ratio
+}
+
+priv fn read_rates(
+    plan: contracts.Plan, observations: Observations, holdings: [Holdings], calendars: [OpenDays], end: i64
+) -> Vec<Converted> fails { contracts.PortfolioError } {
+    let rates: Vec<Converted> = []
+    for i in 0..plan.conversions.len() {
+        let conversion: view contracts.Conversion = plan.conversions[i]
+        let .Some(rows) = observations.rates.get_view(pair_name(conversion.pair)) else {
+            fail contracts.PortfolioError.MissingSeries { series: .Rates { pair: conversion.pair.clone() } }
+        }
+        let fx = plan.markets.len()
+        let anchor = std.num.max(day_of(plan.start), first_held(holdings) { p => p.rate == Option<u64>.Some(i) })
+        let from = last_open(calendars[fx], anchor) ?? anchor
+        let track = new_track(fx)
+        let values: Vec<f64> = []
+        for row in rows.view_of() {
+            let day = std.time.days_from_civil(row.date)
+            if day < from || day > end { continue }
+            if !is_open(calendars[fx], day) {
+                track.on_closed_days += 1
+                continue
+            }
+            track.days.push(day)
+            values.push(if conversion.inverted { 1.0 / row.rate } else { row.rate })
+        }
+        rates.push(Converted { track, values })
+    }
+    rates
+}
+
+/// The position of the row that `track` uses at `date`: the one dated on the latest open day.
+priv fn read(
+    mut track: Track, calendars: [OpenDays], date: i64, max_age: i64
+    missing: contracts.WithheldReason, stale: contracts.WithheldReason, mut reasons: Vec<contracts.WithheldReason>
+) -> Option<u64> {
+    let day = last_open(calendars[track.calendar], date) ?? date
+    let at = track.days.view_of().partition_point { d => d < day }
+    if at == track.days.len() || track.days[at] != day {
+        miss(mut track, missing, date, mut reasons)
+        return .None
+    }
+    if date - day > max_age {
+        miss(mut track, stale, date, mut reasons)
+        return .None
+    }
+    // Dates only move forward, so this counts each one once.
+    if day < date && (track.carried == 0 || date > track.carried_to) {
+        track.carried += 1
+        track.carried_to = date
+    }
+    .Some(at)
+}
+
+priv fn miss(
+    mut track: Track, reason: contracts.WithheldReason, date: i64, mut reasons: Vec<contracts.WithheldReason>
+) {
+    if !reasons.contains(reason) { reasons.push(reason) }
+    for gap in mut track.gaps {
+        if gap.reason != reason { continue }
+        if date > gap.last {
+            gap.dates += 1
+            gap.last = date
+        }
+        return
+    }
+    track.gaps.push(Missed { reason, dates: 1, first: date, last: date })
+}
+
+priv fn read_quote(
+    mut asset: Priced, calendars: [OpenDays], date: i64, max_age: i64, mut reasons: Vec<contracts.WithheldReason>
+) -> Option<(f64, f64)> {
+    let .Some(at) = read(mut asset.track, calendars, date, max_age, .MissingQuote, .StaleQuote, mut reasons) else {
+        return .None
+    }
+    let quote = asset.quotes[at]
+    let .Some(adjusted) = quote.adjusted else {
+        miss(mut asset.track, .MissingAdjustment, date, mut reasons)
+        return .None
+    }
+    .Some((quote.close, adjusted))
+}
+
+// Returns.
+
+/// The return over (from, to] of what was held at `from`, or why there is none.
+priv fn interval(
+    holdings: Holdings, mut assets: Vec<Priced>, mut rates: Vec<Converted>, calendars: [OpenDays], policy: Policy
+    from: i64, to: i64
+) -> Result<f64, Vec<contracts.WithheldReason>> fails { contracts.PortfolioError } {
+    let reasons: Vec<contracts.WithheldReason> = []
+    let max_age = policy.max_quote_age_days
+    let start = 0.0
+    let gains = 0.0
+    // Every position is read even after a reason is found, so that all of them are reported.
+    for p in holdings.positions {
+        let units = p.amount
+        let price = 1.0
+        let performance = 1.0
+        if p.asset is .Some(i) {
+            let before = read_quote(mut assets[i], calendars, from, max_age, mut reasons)
+            let after = read_quote(mut assets[i], calendars, to, max_age, mut reasons)
+            if assets[i].breaks.any({ day => day > holdings.day && day <= from }) {
+                miss(mut assets[i].track, .UnexplainedAdjustment, from, mut reasons)
+            }
+            units *= split_ratio(assets[i].splits, holdings.day, from)
+            if before is .Some(b) && after is .Some(a) {
+                price = b.0
+                performance = a.1 / b.1
+            }
+        }
+        let rate = 1.0
+        if p.rate is .Some(i) {
+            let before = read(mut rates[i].track, calendars, from, max_age, .MissingFx, .StaleFx, mut reasons)
+            let after = read(mut rates[i].track, calendars, to, max_age, .MissingFx, .StaleFx, mut reasons)
+            if before is .Some(b) && after is .Some(a) {
+                rate = rates[i].values[b]
+                performance *= rates[i].values[a] / rate
+            }
+        }
+        let worth = units * price * rate
+        start += worth
+        gains += worth * (performance - 1.0)
+    }
+    if !reasons.is_empty() { return .Err(in_reporting_order(reasons)) }
+    if !std.f64.is_finite(start) { fail contracts.PortfolioError.ValueTooLarge { date: date_of(to) } }
+    if start <= 0.0 { return .Err([contracts.WithheldReason.NonpositiveStartValue]) }
+    let x = gains / start
+    if !std.f64.is_finite(x) { fail contracts.PortfolioError.ValueTooLarge { date: date_of(to) } }
+    .Ok(x)
+}
+
+priv const REPORTING_ORDER: [contracts.WithheldReason; 7] = [
+    .MissingQuote, .StaleQuote, .MissingAdjustment, .UnexplainedAdjustment, .MissingFx, .StaleFx, .NonpositiveStartValue
+]
+
+priv fn in_reporting_order(found: Vec<contracts.WithheldReason>) -> Vec<contracts.WithheldReason> {
+    let ordered: Vec<contracts.WithheldReason> = []
+    for reason in REPORTING_ORDER { if found.contains(reason) { ordered.push(reason) } }
+    ordered
+}
+
+priv fn report(track: Track, series: contracts.Series, breaks: [i64]) -> contracts.SeriesReport {
+    let gaps: Vec<contracts.Gap> = []
+    for reason in REPORTING_ORDER {
+        for g in track.gaps {
+            if g.reason == reason { gaps.push(contracts.Gap { reason, dates: g.dates, first: date_of(g.first), last: date_of(g.last) }) }
+        }
+    }
+    let unexplained: Vec<contracts.CalendarDate> = []
+    for day in breaks { unexplained.push(date_of(day)) }
+    let n = track.days.len()
+    contracts.SeriesReport {
+        series: series.clone()
+        rows: n.to_u32()
+        first: if n == 0 { .None } else { .Some(date_of(track.days[0])) }
+        last: if n == 0 { .None } else { .Some(date_of(track.days[n - 1])) }
+        on_closed_days: track.on_closed_days
+        carried: track.carried
+        unexplained
+        gaps
+    }
+}

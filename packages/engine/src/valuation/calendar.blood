@@ -1,0 +1,72 @@
+namespace engine.valuation
+
+// Dates are counted in days from 1970-01-01 here, so that comparing and stepping is plain arithmetic.
+
+/// The day number of a date in a contract.
+priv fn day_of(date: contracts.CalendarDate) -> i64 {
+    let civil = std.time.parse_date(date) catch { std.Malformed { .. } => {
+        assert false // The type holds real dates only.
+        std.time.civil_from_days(0)
+    } }
+    std.time.days_from_civil(civil)
+}
+
+priv fn date_of(day: i64) -> contracts.CalendarDate {
+    contracts.CalendarDate(std.time.format_date(std.time.civil_from_days(day)))
+}
+
+/// The open days of a market, or of FX, between two days that it covers.
+priv struct OpenDays {
+    first: i64
+    last: i64
+    closures: Set<i64>
+}
+
+priv fn open_days(calendar: contracts.Calendar) -> OpenDays {
+    let closures: Set<i64> = Set.new()
+    for date in calendar.closures { let _ = closures.insert(day_of(date)) }
+    OpenDays { first: day_of(calendar.first), last: day_of(calendar.last), closures }
+}
+
+/// False on a day that the calendar does not cover. The planner refuses to rely on one.
+priv fn is_open(calendar: OpenDays, day: i64) -> bool {
+    if day < calendar.first || day > calendar.last { return false }
+    // Day 0 is a Thursday, so this counts from Monday, before 1970 too.
+    let weekday = ((day + 3) % 7 + 7) % 7
+    weekday < 5 && !calendar.closures.contains(day)
+}
+
+/// The latest open day on or before `day`, or `.None` if none is covered.
+priv fn last_open(calendar: OpenDays, day: i64) -> Option<i64> {
+    let at = std.num.min(day, calendar.last)
+    while at >= calendar.first {
+        if is_open(calendar, at) { return .Some(at) }
+        at -= 1
+    }
+    .None
+}
+
+/// The first open day on or after `day`, up to `limit`.
+priv fn next_open(calendar: OpenDays, day: i64, limit: i64) -> Option<i64> {
+    let at = day
+    while at <= limit {
+        if is_open(calendar, at) { return .Some(at) }
+        at += 1
+    }
+    .None
+}
+
+/// The first day that `calendar` leaves unsettled, if any. It must say which days from `start` to
+/// `end` are open and, given an anchor on or before `end`, which open day is the latest one there.
+priv fn first_uncovered(calendar: OpenDays, start: i64, anchor: Option<i64>, end: i64) -> Option<i64> {
+    if start < calendar.first || start > calendar.last { return .Some(start) }
+    if end > calendar.last { return .Some(calendar.last + 1) }
+    let .Some(day) = anchor else { return .None }
+    if last_open(calendar, day) is .Some(_) { return .None }
+    if day < calendar.first { return .Some(day) }
+    // Every covered day up to the anchor is closed. Year 1 has no day before it.
+    .Some(std.num.max(calendar.first - 1, DAY_ONE))
+}
+
+/// 0001-01-01.
+priv const DAY_ONE: i64 = -719162

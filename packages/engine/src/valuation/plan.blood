@@ -1,0 +1,250 @@
+/// Which series a portfolio needs, resolved from its snapshots and the catalog. It reads no
+/// observation, so a plan can be frozen before anything is fetched.
+namespace engine.valuation
+
+/// Plans every portfolio of a request. Each plan depends only on its own portfolio and the catalog.
+pub fn plan(request: contracts.PlanRequest) -> contracts.PlanResult {
+    let outcome = try { plan_all(request)? } catch { error => contracts.PlanOutcome.Refused { error } }
+    contracts.PlanResult { version: 1, outcome }
+}
+
+priv fn plan_all(request: contracts.PlanRequest) -> contracts.PlanOutcome fails { contracts.RequestError } {
+    if policy(request.policy) is .None { fail contracts.RequestError.UnsupportedPolicy { found: request.policy } }
+    let catalog = index_catalog(request.catalog)?
+    let names: Set<str> = Set.new()
+    let seen: Set<str> = Set.new()
+    let series: Vec<contracts.Series> = []
+    let portfolios: Vec<contracts.PortfolioPlan> = []
+    for portfolio in request.portfolios {
+        if !names.insert(plain(portfolio.portfolio)) {
+            fail contracts.RequestError.DuplicatePortfolio { portfolio: portfolio.portfolio.clone() }
+        }
+        portfolios.push(try {
+            let planned = plan_portfolio(portfolio, request.policy, request.as_of, request.catalog, catalog)?
+            for needed in required_series(planned) {
+                if seen.insert(series_name(needed)) { series.push(needed.clone()) }
+            }
+            contracts.PortfolioPlan.Planned { plan: planned }
+        } catch {
+            error => contracts.PortfolioPlan.Refused { portfolio: portfolio.portfolio.clone(), error }
+        })
+    }
+    .Planned { series, portfolios }
+}
+
+/// Every series that a plan needs, once each.
+pub fn required_series(plan: contracts.Plan) -> Vec<contracts.Series> {
+    let series: Vec<contracts.Series> = []
+    for asset in plan.assets {
+        series.push(.Prices { asset: asset.asset.clone() })
+        series.push(.Splits { asset: asset.asset.clone() })
+    }
+    for conversion in plan.conversions { series.push(.Rates { pair: conversion.pair.clone() }) }
+    series
+}
+
+/// `EUR/USD`, the number of USD that one EUR buys.
+pub fn pair_name(pair: contracts.Pair) -> str { rate_name(pair.base, pair.quote) }
+
+priv fn rate_name(base: str, quote: str) -> str { "${base}/${quote}" }
+
+/// A refined text without its rule, to serve as a key.
+priv fn plain(text: str) -> str { text.clone() }
+
+/// Distinct for distinct series.
+priv fn series_name(series: contracts.Series) -> str {
+    match series {
+        .Prices { asset } => "prices ${plain(asset)}"
+        .Splits { asset } => "splits ${plain(asset)}"
+        .Rates { pair } => "rates ${pair_name(pair)}"
+    }
+}
+
+/// Where each entry of a catalog is.
+priv struct Index {
+    assets: Map<str, u64>
+    markets: Map<str, u64>
+    pairs: Map<str, u64>
+}
+
+priv fn index_catalog(catalog: contracts.Catalog) -> Index fails { contracts.RequestError } {
+    let assets: Map<str, u64> = Map.new()
+    let markets: Map<str, u64> = Map.new()
+    let pairs: Map<str, u64> = Map.new()
+    for i in 0..catalog.assets.len() {
+        let asset = catalog.assets[i].asset.clone()
+        if assets.contains(asset) { fail contracts.RequestError.DuplicateAsset { asset } }
+        assets.insert(plain(asset), i)
+    }
+    for i in 0..catalog.markets.len() {
+        let market = catalog.markets[i].market.clone()
+        if markets.contains(market) { fail contracts.RequestError.DuplicateMarket { market } }
+        markets.insert(plain(market), i)
+    }
+    for i in 0..catalog.pairs.len() {
+        let name = pair_name(catalog.pairs[i])
+        if pairs.contains(name) { fail contracts.RequestError.DuplicatePair { pair: catalog.pairs[i].clone() } }
+        pairs.insert(name, i)
+    }
+    Index { assets, markets, pairs }
+}
+
+/// A calendar in use, and the first day on which its latest open day matters.
+@derive(Copy)
+priv struct Use { at: u64, anchor: i64 }
+
+priv fn plan_portfolio(
+    request: contracts.PortfolioRequest, policy: contracts.Positive, as_of: contracts.CalendarDate
+    catalog: contracts.Catalog, index: Index
+) -> contracts.Plan fails { contracts.PortfolioError } {
+    let end = day_of(as_of)
+    let (start, snapshots) = snapshots_in_force(request, end)?
+
+    let assets: Vec<contracts.Asset> = []
+    let known: Set<str> = Set.new()
+    let markets: Vec<Use> = []
+    let conversions: Vec<contracts.Conversion> = []
+    let converted: Set<str> = Set.new()
+    // The first day whose latest fixing matters, once one does.
+    let fixing: Option<i64> = .None
+    let fx_dates = false
+    for snapshot in snapshots {
+        let day = day_of(snapshot.date)
+        let held: Set<str> = Set.new()
+        let balances: Set<str> = Set.new()
+        let has_security = false
+        for holding in snapshot.holdings {
+            let currency = match holding {
+                .Security { asset, quantity } => {
+                    if !held.insert(plain(asset)) {
+                        fail contracts.PortfolioError.DuplicateHolding { date: snapshot.date.clone(), asset: asset.clone() }
+                    }
+                    let .Some(at) = index.assets.lookup(asset) else {
+                        fail contracts.PortfolioError.UnknownAsset { date: snapshot.date.clone(), asset: asset.clone() }
+                    }
+                    if quantity == "0" { continue }
+                    has_security = true
+                    let entry = catalog.assets[at].clone()
+                    if known.insert(plain(asset)) {
+                        let .Some(market) = index.markets.lookup(entry.market) else {
+                            fail contracts.PortfolioError.UnknownMarket { asset: asset.clone(), market: entry.market.clone() }
+                        }
+                        if !markets.any({ m => m.at == market }) { markets.push(Use { at: market, anchor: day }) }
+                        assets.push(entry.clone())
+                    }
+                    entry.currency
+                }
+                .Cash { currency, amount } => {
+                    if !balances.insert(plain(currency)) {
+                        fail contracts.PortfolioError.DuplicateCash { date: snapshot.date.clone(), currency: currency.clone() }
+                    }
+                    if !std.f64.is_finite(amount_of(amount)) {
+                        fail contracts.PortfolioError.AmountTooLarge { date: snapshot.date.clone(), currency: currency.clone() }
+                    }
+                    if is_zero(amount) { continue }
+                    currency.clone()
+                }
+            }
+            if currency == request.base_currency { continue }
+            // A split since the snapshot matters even before the range. A fixing does not.
+            if fixing is .None { fixing = .Some(std.num.max(day, start)) }
+            if converted.insert(plain(currency)) {
+                conversions.push(convert(currency, request.base_currency, catalog, index)?)
+            }
+        }
+        if !has_security { fx_dates = true }
+    }
+
+    for m in markets {
+        let market: view contracts.Market = catalog.markets[m.at]
+        if first_uncovered(open_days(market.calendar), start, .Some(m.anchor), end) is .Some(day) {
+            fail contracts.PortfolioError.MarketNotCovered { market: market.market.clone(), date: date_of(day) }
+        }
+    }
+    let fx: Option<contracts.Calendar> = .None
+    if fx_dates || fixing is .Some(_) {
+        let calendar = open_days(catalog.fx)
+        if first_uncovered(calendar, start, fixing, end) is .Some(day) {
+            fail contracts.PortfolioError.FxNotCovered { date: date_of(day) }
+        }
+        fx = .Some(catalog.fx.clone())
+    }
+
+    contracts.Plan {
+        version: 1
+        portfolio: request.portfolio.clone()
+        policy
+        base_currency: request.base_currency.clone()
+        start: date_of(start)
+        as_of: as_of.clone()
+        snapshots
+        assets
+        markets: markets.map { m => catalog.markets[m.at].clone() }
+        fx
+        conversions
+    }
+}
+
+/// The first day of the range, and the snapshots in force on some day from it to `end`, by date.
+/// Those after `end` are not even checked, so that they cannot change an earlier run.
+priv fn snapshots_in_force(
+    request: contracts.PortfolioRequest, end: i64
+) -> (i64, Vec<contracts.Snapshot>) fails { contracts.PortfolioError } {
+    let dated: Vec<(i64, u64)> = []
+    for i in 0..request.snapshots.len() {
+        let day = day_of(request.snapshots[i].date)
+        if day <= end { dated.push((day, i)) }
+    }
+    if dated.is_empty() { fail contracts.PortfolioError.NoSnapshot }
+    dated.sort_by_key { entry => entry.0 }
+    for i in 1..dated.len() {
+        if dated[i].0 == dated[i - 1].0 { fail contracts.PortfolioError.DuplicateSnapshot { date: date_of(dated[i].0) } }
+    }
+
+    let start = dated[0].0
+    if request.start is .Some(date) { start = std.num.max(start, day_of(date)) }
+    if start > end { fail contracts.PortfolioError.EmptyRange { start: date_of(start), as_of: date_of(end) } }
+    let snapshots: Vec<contracts.Snapshot> = []
+    for i in 0..dated.len() {
+        if i + 1 < dated.len() && dated[i + 1].0 <= start { continue }
+        snapshots.push(request.snapshots[dated[i].1].clone())
+    }
+    (start, snapshots)
+}
+
+/// Uses the pair itself if it is available, else its opposite, and never a third currency.
+priv fn convert(
+    currency: contracts.Currency, base: contracts.Currency, catalog: contracts.Catalog, index: Index
+) -> contracts.Conversion fails { contracts.PortfolioError } {
+    let inverted = false
+    let at = index.pairs.lookup(rate_name(currency, base))
+    if at is .None {
+        inverted = true
+        at = index.pairs.lookup(rate_name(base, currency))
+    }
+    let .Some(i) = at else {
+        fail contracts.PortfolioError.MissingPair { currency: currency.clone(), base_currency: base.clone() }
+    }
+    contracts.Conversion { currency: currency.clone(), pair: catalog.pairs[i].clone(), inverted }
+}
+
+// The one place where text becomes a number. Each conversion rounds once, to the nearest `f64`,
+// so a quantity or an amount is off by at most one part in 2^53. Nothing is rounded before it.
+
+priv fn quantity_of(quantity: contracts.Quantity) -> f64 {
+    let n: i64 = std.num.parse_i64(quantity) catch {
+        std.Malformed { .. } => { assert false; 0 } // The type holds an `i64` only.
+        std.Overflow { .. } => { assert false; 0 }
+    }
+    n.to_f64()
+}
+
+/// An infinity when the amount is beyond the largest `f64`, which the planner refuses.
+priv fn amount_of(amount: contracts.Money) -> f64 {
+    std.num.parse_f64(amount) catch { std.Malformed { .. } => { assert false; 0.0 } } // The type holds a decimal only.
+}
+
+priv fn is_zero(amount: str) -> bool {
+    for i in 0..amount.len() { if amount.byte(i) >= '1' && amount.byte(i) <= '9' { return false } }
+    true
+}
