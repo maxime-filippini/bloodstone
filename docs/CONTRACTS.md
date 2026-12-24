@@ -32,7 +32,7 @@ Each envelope starts with a `version` that accepts one number. **Any change to t
 | `u8` to `u32`, `i8` to `i32` | A number | The range of the type |
 | A refined type | Its base | The rule, such as `self > 0.0 && self < 1.0` |
 
-[`scalars.blood`](../packages/contracts/blood/scalars.blood) holds the shared refined types.
+[`scalars.blood`](../packages/contracts/blood/scalars.blood) holds the shared refined types, and [`run.blood`](../packages/contracts/blood/run.blood) adds `Digest` and `Code`.
 
 | Type | JSON | Accepts |
 | --- | --- | --- |
@@ -42,6 +42,8 @@ Each envelope starts with a `version` that accepts one number. **Any change to t
 | `Instant` | Text | UTC with milliseconds, `2026-12-23T14:41:42.000Z` |
 | `Currency` | Text | Three capital letters |
 | `Name` | Text | Anything except empty text |
+| `Digest` | Text | SHA-256 in lowercase hexadecimal |
+| `Code` | Text | A snake case reason of at most 64 characters |
 | `Finite`, `Fraction` | A number | Finite, or strictly between 0 and 1 |
 
 A rule may also call a function, as `Quantity` calls `is_quantity`. Its TypeScript twin, `isQuantity`, is written by hand in [`checks.ts`](../packages/contracts/src/checks.ts).
