@@ -43,6 +43,7 @@ Each envelope starts with a `version` that accepts one number. **Any change to t
 | `Currency` | Text | Three capital letters |
 | `Name` | Text | Anything except empty text |
 | `Finite`, `Fraction` | A number | Finite, or strictly between 0 and 1 |
+| `PositiveFinite` | A number | Finite and above 0. It is in [`valuation.blood`](../packages/contracts/blood/valuation.blood). |
 
 A rule may also call a function, as `Quantity` calls `is_quantity`. Its TypeScript twin, `isQuantity`, is written by hand in [`checks.ts`](../packages/contracts/src/checks.ts).
 
@@ -66,4 +67,4 @@ Blood is authoritative. A value that passes its schema can still be refused by t
 | A nullable key that is missing | Reads null | Refuses |
 | Half of a surrogate pair in text | Replaces it with U+FFFD | Keeps it |
 
-A schema describes one value at a time, so it says nothing about rules that span several. Unique snapshot dates, one holding per asset, forecasts in date order and known assets are for the engine to check. Those checks arrive with the [planner](https://github.com/maxime-filippini/bloodstone/issues/8).
+A schema describes one value at a time, so it says nothing about rules that span several. The engine checks unique snapshot dates, one holding per asset, known assets, enough calendar and rows in date order. [Planning and valuation](VALUATION.md#what-is-refused) lists the errors.
