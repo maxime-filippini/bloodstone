@@ -1,11 +1,13 @@
 namespace cli
 
-priv const USAGE: str = "usage: bloodstone is-date YEAR MONTH DAY\n       bloodstone normalize REQUEST < DOCUMENT"
+priv const USAGE: str = "usage: bloodstone is-date YEAR MONTH DAY\n       bloodstone normalize REQUEST < DOCUMENT\n       bloodstone plan|value < REQUEST"
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() == 4 && args[0] == "is-date" { return is_date(args[1], args[2], args[3])? }
     if args.len() == 2 && args[0] == "normalize" { return normalize(args[1])? }
+    if args.len() == 1 && args[0] == "plan" { return answer { input => engine.valuation.plan_json(input) }? }
+    if args.len() == 1 && args[0] == "value" { return answer { input => engine.valuation.value_json(input) }? }
     usage()
 }
 

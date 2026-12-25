@@ -1,0 +1,20 @@
+namespace engine.valuation
+
+/// The numbers that the valuation rules of one version of docs/CONVENTIONS.md depend on.
+@derive(Copy)
+pub struct Policy {
+    /// The oldest quote or rate that a closure can carry, in calendar days.
+    pub max_quote_age_days: i64
+    /// What the adjusted closes may show beyond the raw closes and the declared splits. Both
+    /// bounds are allowed.
+    pub min_residual: f64
+    pub max_residual: f64
+}
+
+/// `.None` for a version that this engine does not know. A replay must refuse it.
+pub fn policy(version: u32) -> Option<Policy> {
+    match version {
+        1 => .Some(Policy { max_quote_age_days: 14, min_residual: 0.99, max_residual: 1.15 })
+        _ => .None
+    }
+}

@@ -13,6 +13,10 @@ import {
   JobResult,
   NormalizationReport,
   NormalizationRequest,
+  PlanRequest,
+  PlanResult,
+  ReturnsRequest,
+  ReturnsResult,
   toJson,
 } from "../src/index.ts";
 
@@ -33,6 +37,10 @@ const schemas = {
   normalization_request: NormalizationRequest,
   normalization_report: NormalizationReport,
   canonical_rows: CanonicalRows,
+  plan_request: PlanRequest,
+  plan_result: PlanResult,
+  returns_request: ReturnsRequest,
+  returns_result: ReturnsResult,
 };
 type Name = keyof typeof schemas;
 
@@ -101,12 +109,117 @@ const value = (quantile: unknown) => ({
     forecasts: [{ model: historical, forecasts: [{ ...forecasts[0], quantile }] }],
   },
 });
-const pair = { _tag: "fx_rates", base: "EUR", quote: "USD" };
+
+const calendar = { first: "2024-01-01", last: "2024-12-31", closures: ["2024-03-07"] };
+const catalog = {
+  assets: [{ asset: "ALFA", market: "SOUTH", currency: "EUR" }],
+  markets: [{ market: "SOUTH", calendar }],
+};
+const pair = { base: "EUR", quote: "USD" };
+const fxSeries = { _tag: "fx_rates", ...pair };
+const snapshots = [{ date: "2024-03-04", holdings: [security("10"), cash("500")] }];
+const planRequest = {
+  version: 1,
+  policy: 1,
+  as_of: "2024-03-11",
+  portfolios: [{ portfolio: "week", base_currency: "USD", start: null, snapshots }],
+  catalog: { ...catalog, fx: calendar, pairs: [pair] },
+};
+const plan = {
+  version: 1,
+  portfolio: "week",
+  policy: 1,
+  base_currency: "USD",
+  start: "2024-03-04",
+  as_of: "2024-03-11",
+  snapshots,
+  ...catalog,
+  fx: calendar,
+  conversions: [{ currency: "EUR", pair, inverted: false }],
+};
+const series = [{ _tag: "prices", asset: "ALFA" }, { _tag: "splits", asset: "ALFA" }, fxSeries];
+const planResult = {
+  version: 1,
+  outcome: {
+    _tag: "planned",
+    series,
+    portfolios: [
+      { _tag: "planned", plan: { ...plan, fx: null } },
+      { _tag: "refused", portfolio: "empty", error: { _tag: "no_snapshot" } },
+    ],
+  },
+};
+const quoteRow = { date: "2024-03-04", close: 100, adjusted_close: null };
+const returnsRequest = {
+  version: 1,
+  plans: [plan],
+  prices: [{ asset: "ALFA", rows: [quoteRow, { ...quoteRow, adjusted_close: 99.5 }] }],
+  splits: [{ asset: "ALFA", rows: [{ date: "2024-03-05", ratio: 1.5 }] }],
+  rates: [{ pair, rows: [{ date: "2024-03-04", rate: 1.1 }] }],
+};
+const withClose = (close: unknown) => ({
+  ...returnsRequest,
+  prices: [{ asset: "ALFA", rows: [{ ...quoteRow, close }] }],
+});
+const returnsResult = {
+  version: 1,
+  outcome: {
+    _tag: "valued",
+    portfolios: [
+      {
+        _tag: "valued",
+        valuation: {
+          portfolio: "week",
+          policy: 1,
+          base_currency: "USD",
+          as_of: "2024-03-11",
+          base_date: "2024-03-04",
+          returns: [
+            {
+              start_date: "2024-03-04",
+              end_date: "2024-03-05",
+              value: { _tag: "value", value: -0.01 },
+            },
+            {
+              start_date: "2024-03-05",
+              end_date: "2024-03-06",
+              value: { _tag: "withheld", reasons: ["stale_quote"] },
+            },
+          ],
+          coverage: {
+            first: "2024-03-05",
+            last: "2024-03-05",
+            valid: 1,
+            withheld: 1,
+            reasons: [{ reason: "stale_quote", returns: 1 }],
+          },
+          series: [
+            {
+              series: series[0],
+              rows: 0,
+              first: null,
+              last: null,
+              on_closed_days: 1,
+              carried: 2,
+              unexplained: ["2024-03-06"],
+              gaps: [{ reason: "stale_quote", dates: 1, first: "2024-03-06", last: "2024-03-06" }],
+            },
+          ],
+        },
+      },
+      {
+        _tag: "refused",
+        portfolio: "late",
+        error: { _tag: "missing_series", series: series[2] },
+      },
+    ],
+  },
+};
 const request = {
   version: 1,
   policy: 1,
   provider: "eodhd",
-  series: pair,
+  series: fxSeries,
   as_of: "2024-03-08",
 };
 const report = (outcome: unknown) => ({ ...request, outcome });
@@ -183,13 +296,18 @@ test.each<[string, Name, unknown]>([
   [
     "canonical rates",
     "canonical_rows",
-    canonical({ ...pair, rows: [{ date: "2024-03-04", rate: 1.1 }] }),
+    canonical({ ...fxSeries, rows: [{ date: "2024-03-04", rate: 1.1 }] }),
   ],
   [
     "canonical splits",
     "canonical_rows",
     canonical({ _tag: "splits", asset: "ALFA", rows: [{ date: "2024-03-05", ratio: 0.1 }] }),
   ],
+  ["a request for plans", "plan_request", planRequest],
+  ["a set of plans", "plan_result", planResult],
+  ["a request for returns", "returns_request", returnsRequest],
+  ["the largest price", "returns_request", withClose(1.7976931348623157e308)],
+  ["a set of returns", "returns_result", returnsResult],
 ])("%s survives both directions", (_, name, contract) => {
   const fromBlood = throughBlood(name, JSON.stringify(contract));
   expect(fromBlood).toBeDefined();
@@ -262,7 +380,7 @@ test.each<[string, Name, unknown]>([
   [
     "a pair without a quote currency",
     "normalization_request",
-    { ...request, series: without(pair, "quote") },
+    { ...request, series: without(fxSeries, "quote") },
   ],
   [
     "an unknown reason",
@@ -276,6 +394,10 @@ test.each<[string, Name, unknown]>([
   ["a zero price in a nullable field", "canonical_rows", priced({ open: 0 })],
   ["a missing close", "canonical_rows", priced({ close: null })],
   ["a negative volume", "canonical_rows", priced({ volume: -1 })],
+  ["a price of zero", "returns_request", withClose(0)],
+  ["a negative price", "returns_request", withClose(-1)],
+  ["a price written as text", "returns_request", withClose("100")],
+  ["a price that is missing", "returns_request", withClose(undefined)],
 ])("%s is refused by both sides", (_, name, contract) => {
   const text = JSON.stringify(contract);
   expect(throughBlood(name, text)).toBeUndefined();

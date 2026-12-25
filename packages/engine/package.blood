@@ -3,6 +3,6 @@ Package {
     src: "src"
     deps: [Dep { name: "contracts" }]
     ffi: Ffi {
-        symbols: ["is_calendar_date", "forecast_historical", "forecast_gaussian_ewma", "backtest_kupiec", "normalize_document", "blood_alloc"]
+        symbols: ["is_calendar_date", "forecast_historical", "forecast_gaussian_ewma", "backtest_kupiec", "normalize_document", "blood_alloc", "plan_portfolios", "value_portfolios"]
     }
 }

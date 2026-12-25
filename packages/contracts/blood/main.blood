@@ -35,6 +35,36 @@ priv fn declarations() -> Vec<str> {
         Wire.typescript(Option<SplitRow>.None)
         Wire.typescript(Option<Observations>.None)
         Wire.typescript(Option<CanonicalRows>.None)
+        Wire.typescript(Option<PortfolioRequest>.None)
+        Wire.typescript(Option<Asset>.None)
+        Wire.typescript(Option<Calendar>.None)
+        Wire.typescript(Option<Market>.None)
+        Wire.typescript(Option<Pair>.None)
+        Wire.typescript(Option<Catalog>.None)
+        Wire.typescript(Option<PlanRequest>.None)
+        Wire.typescript(Option<Conversion>.None)
+        Wire.typescript(Option<Plan>.None)
+        Wire.typescript(Option<PortfolioError>.None)
+        Wire.typescript(Option<PortfolioPlan>.None)
+        Wire.typescript(Option<RequestError>.None)
+        Wire.typescript(Option<PlanOutcome>.None)
+        Wire.typescript(Option<PlanResult>.None)
+        Wire.typescript(Option<QuoteRow>.None)
+        Wire.typescript(Option<PriceSeries>.None)
+        Wire.typescript(Option<SplitSeries>.None)
+        Wire.typescript(Option<RateSeries>.None)
+        Wire.typescript(Option<ReturnsRequest>.None)
+        Wire.typescript(Option<WithheldReason>.None)
+        Wire.typescript(Option<ReturnValue>.None)
+        Wire.typescript(Option<PortfolioReturn>.None)
+        Wire.typescript(Option<ReasonCount>.None)
+        Wire.typescript(Option<Coverage>.None)
+        Wire.typescript(Option<Gap>.None)
+        Wire.typescript(Option<SeriesReport>.None)
+        Wire.typescript(Option<Valuation>.None)
+        Wire.typescript(Option<PortfolioReturns>.None)
+        Wire.typescript(Option<ReturnsOutcome>.None)
+        Wire.typescript(Option<ReturnsResult>.None)
     ]
 }
 
@@ -51,6 +81,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         if args[1] == "normalization_request" { return echo<NormalizationRequest>()? }
         if args[1] == "normalization_report" { return echo<NormalizationReport>()? }
         if args[1] == "canonical_rows" { return echo<CanonicalRows>()? }
+        if args[1] == "plan_request" { return echo<PlanRequest>()? }
+        if args[1] == "plan_result" { return echo<PlanResult>()? }
+        if args[1] == "returns_request" { return echo<ReturnsRequest>()? }
+        if args[1] == "returns_result" { return echo<ReturnsResult>()? }
     }
     std.sys.Stdio.eprintln(USAGE)
     2
