@@ -175,8 +175,16 @@ const returnsResult = {
           as_of: "2024-03-11",
           base_date: "2024-03-04",
           returns: [
-            { date: "2024-03-05", value: { _tag: "value", value: -0.01 } },
-            { date: "2024-03-06", value: { _tag: "withheld", reasons: ["stale_quote"] } },
+            {
+              start_date: "2024-03-04",
+              end_date: "2024-03-05",
+              value: { _tag: "value", value: -0.01 },
+            },
+            {
+              start_date: "2024-03-05",
+              end_date: "2024-03-06",
+              value: { _tag: "withheld", reasons: ["stale_quote"] },
+            },
           ],
           coverage: {
             first: "2024-03-05",

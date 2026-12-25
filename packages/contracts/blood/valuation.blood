@@ -242,10 +242,11 @@ pub struct Valuation {
     pub series: Vec<SeriesReport>
 }
 
-/// The base-currency return of the interval ending on `date`.
+/// The base-currency return from the close of `start_date` to the close of `end_date`.
 @derive(Wire)
 pub struct PortfolioReturn {
-    pub date: CalendarDate
+    pub start_date: CalendarDate
+    pub end_date: CalendarDate
     pub value: ReturnValue
 }
 
@@ -271,7 +272,7 @@ pub enum WithheldReason {
 /// How much of the range has a return.
 @derive(Wire)
 pub struct Coverage {
-    /// The dates of the first and last returns that are not withheld.
+    /// The end dates of the first and last returns that are not withheld.
     pub first: Option<CalendarDate>
     pub last: Option<CalendarDate>
     pub valid: u32

@@ -49,22 +49,27 @@ pub fn describe(plan: contracts.Plan, valuation: Valuation) -> contracts.Valuati
     let returns: Vec<contracts.PortfolioReturn> = Vec.with_capacity(valuation.returns.len())
     let coverage = contracts.Coverage { first: .None, last: .None, valid: 0, withheld: 0, reasons: [] }
     let counts: [u32; 7] = [0; 7]
+    // Even a withheld return ends an interval. Never bridge a gap in the series.
+    let previous = valuation.base_date
     for r in valuation.returns {
-        let date = to_contract(r.date)
-        match r.value {
+        let .Some(start) = previous else { assert false; break }
+        let end_date = to_contract(r.date)
+        let value: contracts.ReturnValue = match r.value {
             .Some(x) => {
-                if coverage.valid == 0 { coverage.first = .Some(date.clone()) }
-                coverage.last = .Some(date.clone())
+                if coverage.valid == 0 { coverage.first = .Some(end_date.clone()) }
+                coverage.last = .Some(end_date.clone())
                 coverage.valid += 1
-                returns.push(contracts.PortfolioReturn { date, value: .Value { value: contracts.Finite(x) } })
+                .Value { value: contracts.Finite(x) }
             }
             .None => {
                 let reasons = valuation.withheld[coverage.withheld.to_u64()].reasons.clone()
                 for i in 0..REPORTING_ORDER.len() { if reasons.contains(REPORTING_ORDER[i]) { counts[i] += 1 } }
                 coverage.withheld += 1
-                returns.push(contracts.PortfolioReturn { date, value: .Withheld { reasons } })
+                .Withheld { reasons }
             }
         }
+        returns.push(contracts.PortfolioReturn { start_date: to_contract(start), end_date, value })
+        previous = .Some(r.date)
     }
     for i in 0..counts.len() {
         if counts[i] > 0 { coverage.reasons.push(contracts.ReasonCount { reason: REPORTING_ORDER[i], returns: counts[i] }) }

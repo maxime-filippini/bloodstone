@@ -566,9 +566,10 @@ export const ReturnValue = Schema.TaggedUnion({
 }).annotate({ identifier: "ReturnValue" });
 export type ReturnValue = typeof ReturnValue.Type;
 
-/** The base-currency return of the interval ending on `date`. */
+/** The base-currency return from the close of `start_date` to the close of `end_date`. */
 export const PortfolioReturn = Schema.Struct({
-  date: Schema.String.check(Checks.isCalendarDate),
+  start_date: Schema.String.check(Checks.isCalendarDate),
+  end_date: Schema.String.check(Checks.isCalendarDate),
   value: ReturnValue,
 }).annotate({ identifier: "PortfolioReturn" });
 export type PortfolioReturn = typeof PortfolioReturn.Type;
@@ -581,7 +582,7 @@ export type ReasonCount = typeof ReasonCount.Type;
 
 /** How much of the range has a return. */
 export const Coverage = Schema.Struct({
-  /** The dates of the first and last returns that are not withheld. */
+  /** The end dates of the first and last returns that are not withheld. */
   first: Schema.NullOr(Schema.String.check(Checks.isCalendarDate)),
   last: Schema.NullOr(Schema.String.check(Checks.isCalendarDate)),
   valid: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4294967295 })),

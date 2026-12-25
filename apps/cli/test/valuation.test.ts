@@ -60,7 +60,8 @@ type Planned = {
   };
 };
 type Return = {
-  date: string;
+  start_date: string;
+  end_date: string;
   value: { _tag: "value"; value: number } | { _tag: "withheld"; reasons: string[] };
 };
 type Valued = {
@@ -172,8 +173,10 @@ test.each(cases)("$id matches in the native CLI and in Wasm", (c) => {
   expect(portfolio!._tag).toBe("valued");
   const { base_date, returns } = portfolio!.valuation;
   expect(base_date).toBe(c.expected.baseDate);
-  expect(returns.map(({ date }) => date)).toEqual(c.expected.returns.map(({ date }) => date));
+  expect(returns).toHaveLength(c.expected.returns.length);
   c.expected.returns.forEach((want, i) => {
+    const start = i === 0 ? c.expected.baseDate : c.expected.returns[i - 1]!.date;
+    expect(returns[i]).toMatchObject({ start_date: start, end_date: want.date });
     const got = returns[i]!.value;
     if (want.value === null) {
       expect(got).toEqual({ _tag: "withheld", reasons: want.reasons });

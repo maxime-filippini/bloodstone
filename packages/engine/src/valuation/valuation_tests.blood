@@ -282,8 +282,8 @@ priv fn empty_valuation() -> contracts.Valuation {
 /// `date value` or `date reason,reason` for each return.
 priv fn lines(v: contracts.Valuation) -> Vec<str> {
     v.returns.map { r => match r.value {
-        .Value { value } => "${plain(r.date)} ${near(value)}"
-        .Withheld { reasons } => "${plain(r.date)} ${std.json.encode(reasons)}"
+        .Value { value } => "${plain(r.end_date)} ${near(value)}"
+        .Withheld { reasons } => "${plain(r.end_date)} ${std.json.encode(reasons)}"
     } }
 }
 
@@ -322,7 +322,7 @@ test "no later row or snapshot changes an earlier return" {
     let whole = valued(mixed("p"), "2024-03-15", market_data())
     let full = lines(whole)
     for count in 0..full.len() {
-        let as_of = if count == 0 { "2024-03-04" } else { plain(whole.returns[count - 1].date) }
+        let as_of = if count == 0 { "2024-03-04" } else { plain(whole.returns[count - 1].end_date) }
         // The same data to an earlier cutoff.
         let cut = valued(mixed("p"), as_of, market_data())
         assert lines(cut) == full.slice(0, count)
@@ -512,6 +512,7 @@ test "a cash-only portfolio follows the FX calendar, and an empty range has no b
     let got = valued(p, "2024-03-05", market_data())
     assert got.base_date is .Some(day) && day == "2024-03-04"
     assert lines(got) == ["2024-03-05 0"]
+    assert got.returns[0].start_date == "2024-03-04"
     let weekend = valued(p, "2024-03-03", market_data())
     assert weekend.base_date is .None && weekend.returns.is_empty()
 }

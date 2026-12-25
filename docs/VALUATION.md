@@ -20,6 +20,8 @@ The records are [contracts](../packages/contracts/blood/valuation.blood). The CL
 
 ## The returns
 
+Each return names its `start_date` and `end_date`, the closes of two consecutive portfolio dates. The first interval starts on `base_date`. Each later one starts where the previous one ended, even if its return was withheld. Holidays and weekends can put several calendar days between the two closes. Coverage uses the end dates of valid returns.
+
 The return engine first plans the plan again and refuses it if anything differs. A plan edited by hand cannot reach the arithmetic.
 
 - **Numbers.** A quantity or an amount stays decimal text until `quantity_of` and `amount_of` in the planner's file turn it into the nearest `f64`, rounding once. That is within one part in 2^53. Everything after that is `f64` arithmetic, as the conventions write it.
